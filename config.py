@@ -1,0 +1,64 @@
+"""All thresholds, limits and provider settings. Nothing trades from here: Phase 1 is shadow only."""
+import os
+from dataclasses import dataclass, field
+
+PROMPT_VERSION = "p1.0"
+
+
+@dataclass(frozen=True)
+class Config:
+    # --- mode ---
+    shadow_only: bool = True               # executor.py does not exist until Phase 4
+    symbol: str = "BTCUSD"
+
+    # --- LLM provider (provider-agnostic; pin ONE model id, never a router) ---
+    provider: str = os.getenv("LLM_PROVIDER", "stub")   # stub | groq | openrouter
+    model_id: str = os.getenv("LLM_MODEL", "stub-v1")
+    llm_timeout_s: float = 30.0
+    llm_max_retries: int = 1               # failed requests count against free limits
+    openrouter_rpm: int = 20
+
+    # --- costs (plan: 2.9 bps round trip until live-account check) ---
+    spread_bps_default: float = 2.44
+    slippage_bps: float = 0.5              # ROUND-TRIP total (half per leg); spread 2.44 + 0.5 ~ 2.9 bps
+    round_trip_cost_bps: float = 2.9
+
+    # --- filters ---
+    max_spread_bps: float = 4.0
+    news_windows_utc: tuple = ()           # ((start_iso, end_iso), ...) high-impact windows
+    allow_news_entries: bool = False
+
+    # --- triggers ---
+    ema_len: int = 100
+    stretch_bps: float = 20.0
+    vol_spike_pctile: float = 90.0
+    vol_squeeze_pctile: float = 10.0
+    level_touch_bps: float = 5.0
+    session_opens_utc: tuple = ("00:00", "07:00", "13:30")  # Asia, London, NY (approx)
+    trigger_cooldown_min: int = 15         # min gap between agent calls
+    max_triggers_per_day: int = 40         # call budget
+
+    # --- risk gate ---
+    min_stop_bps: float = 20.0
+    max_stop_bps: float = 60.0
+    max_open_positions: int = 3
+    max_hold_min: int = 120
+    min_horizon_min: int = 15
+    daily_loss_limit_bps: float = 150.0     # sum of stops must stay under this
+    cooldown_after_losses: int = 3
+    cooldown_minutes: int = 60
+    size_lots: float = 0.01
+    size_hard_cap_lots: float = 0.05
+    hedge_enabled: bool = False             # shadow variant testing only
+
+    # --- paths ---
+    state_dir: str = "state"
+    log_dir: str = "logs"
+    report_dir: str = "reports"
+
+    # --- shadow ---
+    shadow_seed: int = 7
+    server_utc_offset_hours: int = 2        # XM MT5 server time; verify (DST shifts it). Reuse notebook value.
+
+
+CFG = Config()

@@ -1,0 +1,93 @@
+"""Portfolio-level risk gate. Code only; the agent cannot override it."""
+import json
+import os
+from datetime import date
+from dataclasses import replace
+
+import pandas as pd
+
+from agent import Decision
+from config import CFG
+
+
+class DailyState:
+    """Persisted to a file so the daily loss limit survives restarts."""
+
+    def __init__(self, cfg=CFG, path=None):
+        self.cfg = cfg
+        os.makedirs(cfg.state_dir, exist_ok=True)
+        self.path = path or os.path.join(cfg.state_dir, "daily_state.json")
+        self.s = {"day": None, "realised_bps": 0.0, "consec_losses": 0, "cooldown_until": None, "halted": False}
+        if os.path.exists(self.path):
+            try:
+                self.s = json.load(open(self.path))
+            except Exception:
+                pass
+
+    def _save(self):
+        json.dump(self.s, open(self.path, "w"))
+
+    def roll(self, ts):
+        d = str(ts.date())
+        if self.s["day"] != d:
+            self.s.update(day=d, realised_bps=0.0, halted=False)  # cooldown/consec persist across days
+            self._save()
+
+    def record_trade(self, net_bps, ts):
+        self.roll(ts)
+        self.s["realised_bps"] += net_bps
+        self.s["consec_losses"] = self.s["consec_losses"] + 1 if net_bps < 0 else 0
+        if self.s["consec_losses"] >= self.cfg.cooldown_after_losses:
+            self.s["cooldown_until"] = (ts + pd.Timedelta(minutes=self.cfg.cooldown_minutes)).isoformat()
+            self.s["consec_losses"] = 0
+        if self.s["realised_bps"] <= -self.cfg.daily_loss_limit_bps:
+            self.s["halted"] = True
+        self._save()
+
+    def in_cooldown(self, ts):
+        cu = self.s.get("cooldown_until")
+        return bool(cu) and ts < pd.Timestamp(cu)
+
+
+def stop_bps_from(decision: Decision, price: float, cfg=CFG) -> float:
+    raw = abs(decision.invalidation_price / price - 1) * 1e4 if decision.invalidation_price > 0 else cfg.max_stop_bps
+    return min(max(raw, cfg.min_stop_bps), cfg.max_stop_bps)
+
+
+def in_news_window(ts, cfg=CFG):
+    return any(pd.Timestamp(s) <= ts <= pd.Timestamp(e) for s, e in cfg.news_windows_utc)
+
+
+def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState, ts, cfg=CFG):
+    """Returns (approved: bool, reason: str, decision_with_clamped_fields, stop_bps | None)."""
+    state.roll(ts)
+    if decision.action in ("wait", "close"):
+        return True, "ok", decision, None
+    if state.s["halted"]:
+        return False, "daily_loss_limit", decision, None
+    if state.in_cooldown(ts):
+        return False, "cooldown", decision, None
+    if ctx["spread_bps"] > cfg.max_spread_bps:
+        return False, "spread_too_wide", decision, None
+    if in_news_window(ts, cfg) and not cfg.allow_news_entries:
+        return False, "news_window", decision, None
+    if len(open_positions) >= cfg.max_open_positions:
+        return False, "max_positions", decision, None
+    side = decision.action
+    for p in open_positions:
+        if p["side"] == side and p.get("unrealised_bps", 0) < 0:
+            return False, "no_averaging_down", decision, None
+        if p["side"] != side and not cfg.hedge_enabled:
+            return False, "hedge_disabled", decision, None
+    px = ctx["price"]
+    if side == "long" and decision.invalidation_price >= px:
+        return False, "invalidation_wrong_side", decision, None
+    if side == "short" and decision.invalidation_price <= px:
+        return False, "invalidation_wrong_side", decision, None
+    sb = stop_bps_from(decision, px, cfg)
+    open_risk = sum(p["stop_bps"] for p in open_positions)
+    budget = cfg.daily_loss_limit_bps + state.s["realised_bps"]
+    if open_risk + sb > budget:
+        return False, "total_risk_over_limit", decision, None
+    hz = int(min(max(decision.horizon_min, cfg.min_horizon_min), cfg.max_hold_min))
+    return True, "ok", replace(decision, horizon_min=hz), sb

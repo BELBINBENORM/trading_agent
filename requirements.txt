@@ -1,0 +1,5 @@
+numpy
+pandas
+requests
+pytest
+# MetaTrader5   # Windows only; needed for live feed (pip install MetaTrader5)

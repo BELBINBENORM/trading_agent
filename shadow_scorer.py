@@ -1,0 +1,63 @@
+"""Scores hypothetical trades net of cost. Nothing is ordered.
+
+Model: decision at close of bar i -> fill at OPEN of bar i+1. Each leg pays half that bar's
+spread plus half the round-trip slippage. Stops fill at the stop price (or the open if gapped
+through) with the same leg cost. Horizon exit and agent 'close' fill at the next bar open.
+"""
+import pandas as pd
+from config import CFG
+
+
+def _leg_cost_bps(bar, cfg):
+    return float(bar["spread_bps"]) / 2 + cfg.slippage_bps / 2
+
+
+def new_position(pid, side, decision_px, stop_bps, horizon_min, thesis, setup, decided_ts, cfg=CFG):
+    sgn = 1 if side == "long" else -1
+    return {"id": pid, "side": side, "decision_px": decision_px, "stop_bps": stop_bps,
+            "stop_px": decision_px * (1 - sgn * stop_bps / 1e4), "horizon_min": horizon_min,
+            "thesis": thesis, "setup": setup, "decided_at": decided_ts,
+            "opened_at": None, "entry_px": None, "entry_raw": None,
+            "unrealised_bps": 0.0, "age_min": 0.0, "close_requested": False, "reviewed": False}
+
+
+def mark(pos, price, ts):
+    if pos["entry_raw"] is None:
+        return
+    sgn = 1 if pos["side"] == "long" else -1
+    pos["unrealised_bps"] = sgn * (price / pos["entry_raw"] - 1) * 1e4
+    pos["age_min"] = (ts - pos["opened_at"]).total_seconds() / 60
+
+
+def _finish(pos, exit_raw, exit_ts, bar, reason, cfg):
+    sgn = 1 if pos["side"] == "long" else -1
+    leg = _leg_cost_bps(bar, cfg)
+    exit_fill = exit_raw * (1 - sgn * leg / 1e4)
+    net = sgn * (exit_fill / pos["entry_px"] - 1) * 1e4
+    gross = sgn * (exit_raw / pos["entry_raw"] - 1) * 1e4
+    return {"id": pos["id"], "side": pos["side"], "setup": pos["setup"], "thesis": pos["thesis"],
+            "entry_ts": pos["opened_at"], "exit_ts": exit_ts, "entry_raw": pos["entry_raw"],
+            "exit_raw": exit_raw, "gross_bps": gross, "net_bps": net, "exit_reason": reason,
+            "stop_bps": pos["stop_bps"], "horizon_min": pos["horizon_min"]}
+
+
+def advance(pos, ts, bar, cfg=CFG):
+    """Process one closed bar. Returns a trade row if the position exited on this bar, else None."""
+    sgn = 1 if pos["side"] == "long" else -1
+    if pos["entry_px"] is None:  # pending: fill at this bar's open
+        leg = _leg_cost_bps(bar, cfg)
+        pos["entry_raw"] = float(bar["open"])
+        pos["entry_px"] = pos["entry_raw"] * (1 + sgn * leg / 1e4)
+        pos["opened_at"] = ts
+    held_min = (ts - pos["opened_at"]).total_seconds() / 60
+    if pos["close_requested"] and ts > pos["opened_at"]:
+        return _finish(pos, float(bar["open"]), ts, bar, "agent_close", cfg)
+    if held_min >= pos["horizon_min"]:
+        return _finish(pos, float(bar["open"]), ts, bar, "horizon", cfg)
+    stop = pos["stop_px"]
+    if pos["side"] == "long" and bar["low"] <= stop:
+        return _finish(pos, min(stop, float(bar["open"])), ts, bar, "stop", cfg)
+    if pos["side"] == "short" and bar["high"] >= stop:
+        return _finish(pos, max(stop, float(bar["open"])), ts, bar, "stop", cfg)
+    mark(pos, float(bar["close"]), ts)
+    return None
