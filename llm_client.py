@@ -64,14 +64,14 @@ class OpenAICompatClient(LLMClient):
         self._last = 0.0
 
     def complete(self, system: str, user: str) -> LLMResult:
-        t0 = time.time()
         if not self.key:
             return LLMResult("", self.cfg.model_id, 0.0, error="missing_api_key")
-        if self.cfg.provider == "openrouter":  # stay under rpm
-            gap = 60.0 / self.cfg.openrouter_rpm
-            wait = self._last + gap - time.time()
-            if wait > 0:
-                time.sleep(wait)
+        # throttle: minimum gap between calls (Groq free tier has an 8K tokens/min cap)
+        min_gap = 60.0 / self.cfg.openrouter_rpm if self.cfg.provider == "openrouter" else 15.0
+        wait = self._last + min_gap - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        t0 = time.time()
         err = None
         for attempt in range(self.cfg.llm_max_retries + 1):
             self._last = time.time()
@@ -87,6 +87,8 @@ class OpenAICompatClient(LLMClient):
                     txt = r.json()["choices"][0]["message"]["content"]
                     return LLMResult(txt, self.cfg.model_id, time.time() - t0)
                 err = f"http_{r.status_code}"
+                if r.status_code == 429 and attempt < self.cfg.llm_max_retries:
+                    time.sleep(min(float(r.headers.get("retry-after", 20)), 60))
             except Exception as e:
                 err = f"exc_{type(e).__name__}"
         return LLMResult("", self.cfg.model_id, time.time() - t0, error=err)

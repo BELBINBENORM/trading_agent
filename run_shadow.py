@@ -66,8 +66,9 @@ class ShadowRunner:
         for t in self.agent_book.advance(ts, bar):
             self.state.record_trade(t["net_bps"], ts)
             self.journal.log_trade(t)
-        for b in self.base_books.values():
-            list(b.advance(ts, bar))
+        for k, b in self.base_books.items():
+            for t in b.advance(ts, bar):
+                self.journal.log_baseline(k, t)
         # 2) decisions as of this bar's close
         ctx = build_context(df, i, self.agent_book.open, self.cfg)
         names = self.trig.check(df, i, ctx, self.agent_book.open)
@@ -140,15 +141,22 @@ def main():
     r = ShadowRunner(cfg)
     df = load(a)
     if a.live:
-        last = df.index[-1]
-        for i in range(WARMUP, len(df)): r.step(df, i)
+        last = df.index[-1]          # skip history: only act on bars that close from now on
+        print(f"live from {last}; Ctrl-C to stop and write the report")
         try:
             while True:
                 time.sleep(20)
-                df = mt5_feed.from_mt5(WARMUP + 200)
+                try:
+                    df = mt5_feed.from_mt5(WARMUP + 200)
+                except Exception as e:
+                    print("feed error, retrying:", e)
+                    continue
                 for i in range(len(df)):
                     if df.index[i] > last:
-                        r.step(df, i); last = df.index[i]
+                        r.step(df, i)
+                        last = df.index[i]
+                if time.time() - last_report > 3600:
+                    r.finish(); last_report = time.time()
         except KeyboardInterrupt:
             pass
     else:

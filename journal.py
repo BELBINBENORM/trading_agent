@@ -32,3 +32,8 @@ class Journal:
             g[t.get(key)].append(t["net_bps"])
         return {k: {"n": len(v), "win_rate": sum(x > 0 for x in v) / len(v), "mean_net_bps": sum(v) / len(v)}
                 for k, v in g.items()}
+
+        def log_baseline(self, strategy: str, row: dict):
+        path = os.path.join(os.path.dirname(self.trades_path), os.path.basename(self.trades_path).replace("_trades", "_baseline_trades"))
+        with open(path, "a") as f:
+            f.write(json.dumps({"strategy": strategy, **row}, default=str) + "\n")
