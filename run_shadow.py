@@ -143,6 +143,7 @@ def main():
     if a.live:
         last = df.index[-1]          # skip history: only act on bars that close from now on
         print(f"live from {last}; Ctrl-C to stop and write the report")
+        last_report = time.time()
         try:
             while True:
                 time.sleep(20)
