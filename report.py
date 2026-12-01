@@ -107,5 +107,6 @@ def write_report(rep, report_dir):
     lines += ["", f"Worst day {_f(a['worst_day_bps'])} bps · max drawdown {_f(a['max_drawdown_bps'])} bps · win rate {_f(a['win_rate'])}",
               "", "_Demo/shadow only. Not financial advice. Small samples cannot show a 2–3 bps edge (SE ≈ 4 bps at 150 trades)._"]
     mp = os.path.join(report_dir, f"{rep['run_id']}.md")
-    open(mp, "w").write("\n".join(lines))
+    with open(mp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
     return jp, mp

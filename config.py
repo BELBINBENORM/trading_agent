@@ -1,6 +1,8 @@
 """All thresholds, limits and provider settings. Nothing trades from here: Phase 1 is shadow only."""
 import os
 from dataclasses import dataclass, field
+from dotenv import load_dotenv
+load_dotenv()
 
 PROMPT_VERSION = "p1.0"
 
@@ -9,7 +11,7 @@ PROMPT_VERSION = "p1.0"
 class Config:
     # --- mode ---
     shadow_only: bool = True               # executor.py does not exist until Phase 4
-    symbol: str = "BTCUSD"
+    symbol: str = "BTCUSD#"
 
     # --- LLM provider (provider-agnostic; pin ONE model id, never a router) ---
     provider: str = os.getenv("LLM_PROVIDER", "stub")   # stub | groq | openrouter

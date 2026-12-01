@@ -24,17 +24,24 @@ def from_mt5(n_bars: int = 6000, symbol: str = None) -> pd.DataFrame:
     if not mt5.initialize():
         raise RuntimeError(f"MT5 init failed: {mt5.last_error()}")
     sym = symbol or CFG.symbol
-    rates = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 0, n_bars + 1)
-    info = mt5.symbol_info(sym)
-    mt5.shutdown()
+    try:
+        if not mt5.symbol_select(sym, True):
+            names = [s.name for s in (mt5.symbols_get("*BTC*") or [])]
+            raise RuntimeError(f"Symbol '{sym}' not found. BTC symbols on this server: {names}")
+        rates = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 0, n_bars + 1)
+        info = mt5.symbol_info(sym)
+        if rates is None or len(rates) == 0:
+            raise RuntimeError(f"No bars for {sym}: {mt5.last_error()}. "
+                               "Open a BTC M1 chart once so MT5 downloads history, then retry.")
+    finally:
+        mt5.shutdown()
     df = pd.DataFrame(rates)
     df.index = pd.to_datetime(df["time"], unit="s")
     df.index = server_to_utc(df.index)
     df = df.iloc[:-1]  # drop forming bar
-    point, px = info.point, df["close"]
-    df["spread_bps"] = df["spread"] * point / px * 1e4
+    df["spread_bps"] = df["spread"] * info.point / df["close"] * 1e4
+    df["spread_bps"] = df["spread_bps"].where(df["spread_bps"] > 0).ffill().fillna(CFG.spread_bps_default)
     return df[["open", "high", "low", "close", "tick_volume", "spread_bps"]]
-
 
 def from_csv(path: str, utc: bool = True) -> pd.DataFrame:
     df = pd.read_csv(path, parse_dates=["time"], index_col="time")
