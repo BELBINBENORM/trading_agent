@@ -51,7 +51,14 @@ class Config:
     cooldown_minutes: int = 60
     size_lots: float = 0.01
     size_hard_cap_lots: float = 0.05
-    hedge_enabled: bool = False             # shadow variant testing only
+    hedge_enabled: bool = False             # allow long+short open together (run_shadow.py --hedge)
+
+    # --- shadow-only A/B: the SAME agent decisions replayed with fixed wider stops (report only) ---
+    variant_stops_bps: tuple = (40.0, 60.0)
+
+    # --- demo execution (executor.py; DEMO accounts only; run_shadow.py --execute-demo) ---
+    magic: int = 26120201                   # tags this bot's orders; only these are ever touched
+    deviation_points: int = 100             # max slippage accepted on market orders
 
     # --- paths ---
     state_dir: str = "state"

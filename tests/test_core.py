@@ -146,7 +146,8 @@ def test_shadow_only_enforced():
 
 def test_stub_pipeline_runs(tmp_path):
     from run_shadow import ShadowRunner
-    cfg = replace(CFG, state_dir=str(tmp_path / "st"), log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
+    #cfg = replace(CFG, state_dir=str(tmp_path / "st"), log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
+    cfg = replace(CFG, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"), log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
     r = ShadowRunner(cfg, "t")
     df = mt5_feed.synthetic(days=3, seed=5)
     for i in range(1500, len(df)): r.step(df, i)

@@ -50,7 +50,7 @@ def trade_stats(trades):
             "max_drawdown_bps": dd}
 
 
-def build_report(run_id, agent_trades, baseline_trades, decisions, meta, cfg):
+def build_report(run_id, agent_trades, baseline_trades, decisions, meta, cfg, variant_trades=None):
     ag = trade_stats(agent_trades)
     bl = {"always_wait": {"n_trades_all": 0, "n_trades_nonoverlap": 0, "mean_net_bps": 0.0}}
     for k, tr in baseline_trades.items():
@@ -71,6 +71,8 @@ def build_report(run_id, agent_trades, baseline_trades, decisions, meta, cfg):
     for d in decisions:
         if d.get("gate_reason") not in (None, "ok"):
             rep["risk_rejections"][d["gate_reason"]] = rep["risk_rejections"].get(d["gate_reason"], 0) + 1
+    # same agent decisions with fixed wider stops: informational only, never part of the verdict
+    rep["agent_stop_variants"] = {k: trade_stats(tr) for k, tr in (variant_trades or {}).items()}
     rep["verdict"] = _verdict(rep)
     return rep
 
@@ -104,6 +106,13 @@ def write_report(rep, report_dir):
     for k, v in rep["baselines"].items():
         lines.append(f"| {k} | {v['n_trades_nonoverlap']} | {_f(v['mean_net_bps'])} | "
                      f"[{_f(v.get('ci95_lo'))}, {_f(v.get('ci95_hi'))}] | {_f(v.get('t_stat'))} |")
+    if rep.get("agent_stop_variants"):
+        lines += ["", "**Same agent decisions, different stops** (shadow-only comparison; not part of the verdict)", "",
+                  "| Variant | Trades (non-overlap) | Mean net bps | 95% day-block CI | t-stat | Win rate |", "|---|---|---|---|---|---|",
+                  f"| agent as traded (stop 20-60) | {a['n_trades_nonoverlap']} | {_f(a['mean_net_bps'])} | [{_f(a['ci95_lo'])}, {_f(a['ci95_hi'])}] | {_f(a['t_stat'])} | {_f(a['win_rate'])} |"]
+        for k, v in rep["agent_stop_variants"].items():
+            lines.append(f"| {k} | {v['n_trades_nonoverlap']} | {_f(v['mean_net_bps'])} | "
+                         f"[{_f(v.get('ci95_lo'))}, {_f(v.get('ci95_hi'))}] | {_f(v.get('t_stat'))} | {_f(v.get('win_rate'))} |")
     lines += ["", f"Worst day {_f(a['worst_day_bps'])} bps · max drawdown {_f(a['max_drawdown_bps'])} bps · win rate {_f(a['win_rate'])}",
               "", "_Demo/shadow only. Not financial advice. Small samples cannot show a 2–3 bps edge (SE ≈ 4 bps at 150 trades)._"]
     mp = os.path.join(report_dir, f"{rep['run_id']}.md")

@@ -45,17 +45,20 @@ class Book:
 
 
 class ShadowRunner:
-    def __init__(self, cfg=CFG, run_id=None, client=None):
+    def __init__(self, cfg=CFG, run_id=None, client=None, executor=None):
         assert cfg.shadow_only, "Phase 1 is shadow only"
         self.cfg = cfg
         self.run_id = run_id or time.strftime("%Y%m%d_%H%M%S")
         self.client = client or make_client(cfg)
+        self.executor = executor     # DemoExecutor or None (shadow only)
         os.makedirs(cfg.state_dir, exist_ok=True)
         self.state = DailyState(cfg, os.path.join(cfg.state_dir, f"{self.run_id}_daily.json"))
         self.journal = Journal(self.run_id, cfg)
         self.trig = TriggerEngine(cfg)
         self.agent_book = Book()
         self.base_books = {k: Book() for k in bl.BASELINES}
+        self.variant_stops = {f"agent_stop{int(b)}": b for b in cfg.variant_stops_bps}
+        self.variant_books = {k: Book() for k in self.variant_stops}   # same decisions, wider fixed stops
         self.rng = np.random.default_rng(cfg.shadow_seed)
         self.decisions, self.pid, self.meta = [], 0, {"model_id": cfg.model_id, "prompt_version": PROMPT_VERSION}
 
@@ -66,7 +69,12 @@ class ShadowRunner:
         for t in self.agent_book.advance(ts, bar):
             self.state.record_trade(t["net_bps"], ts)
             self.journal.log_trade(t)
+            if self.executor:
+                self.executor.settle(t["id"], t["exit_reason"])
         for k, b in self.base_books.items():
+            for t in b.advance(ts, bar):
+                self.journal.log_baseline(k, t)
+        for k, b in self.variant_books.items():
             for t in b.advance(ts, bar):
                 self.journal.log_baseline(k, t)
         # 2) decisions as of this bar's close
@@ -85,10 +93,21 @@ class ShadowRunner:
             pos = sc.new_position(f"P{self.pid}", d2.action, ctx["price"], sb, d2.horizon_min,
                                   d2.thesis, names[0], ts, self.cfg)
             self.agent_book.open.append(pos)
+            for k, vb in self.variant_books.items():     # shadow-only mirror with a wider stop
+                vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, ctx["price"], self.variant_stops[k],
+                                               d2.horizon_min, d2.thesis, names[0], ts, self.cfg))
+            if self.executor:
+                self.executor.open(pos["id"], d2.action, sb)
         elif approved and d2.action == "close":
             for p in self.agent_book.open:
                 if p["id"] == d2.position_id:
                     p["close_requested"] = True
+                    for k, vb in self.variant_books.items():
+                        for vp in vb.open:
+                            if vp["id"] == f"{p['id']}_{k}":
+                                vp["close_requested"] = True
+                    if self.executor:
+                        self.executor.settle(p["id"], "agent_close")
         for n in names:
             if n.startswith("review_"):
                 for p in self.agent_book.open:
@@ -115,7 +134,8 @@ class ShadowRunner:
     def finish(self):
         rep = build_report(self.run_id, self.agent_book.trades,
                            {k: b.trades for k, b in self.base_books.items() if k != "always_wait"},
-                           self.decisions, self.meta, self.cfg)
+                           self.decisions, self.meta, self.cfg,
+                           variant_trades={k: b.trades for k, b in self.variant_books.items()})
         return rep, write_report(rep, self.cfg.report_dir)
 
 
@@ -134,11 +154,25 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--live", action="store_true", help="poll MT5 for new closed bars until Ctrl-C")
     ap.add_argument("--provider"); ap.add_argument("--model")
+    ap.add_argument("--hedge", action="store_true", help="allow long and short open at the same time")
+    ap.add_argument("--execute-demo", action="store_true",
+                    help="also send real orders to the MT5 DEMO account (needs --live --source mt5)")
     a = ap.parse_args()
+    if a.execute_demo and not (a.live and a.source == "mt5"):
+        ap.error("--execute-demo needs --live --source mt5")
     cfg = CFG
+    if a.hedge: cfg = replace(cfg, hedge_enabled=True)
     if a.provider: cfg = replace(cfg, provider=a.provider)
     if a.model: cfg = replace(cfg, model_id=a.model)
-    r = ShadowRunner(cfg)
+    executor = None
+    if a.execute_demo:
+        from executor import DemoExecutor
+        rid = time.strftime("%Y%m%d_%H%M%S")
+        executor = DemoExecutor(cfg, rid)
+        r = ShadowRunner(cfg, run_id=rid, executor=executor)
+    else:
+        r = ShadowRunner(cfg)
+    print(f"hedge={'ON' if cfg.hedge_enabled else 'off'} | demo orders={'ON' if executor else 'off (shadow only)'}")
     df = load(a)
     if a.live:
         last = df.index[-1]          # skip history: only act on bars that close from now on
@@ -160,6 +194,10 @@ def main():
                     r.finish(); last_report = time.time()
         except KeyboardInterrupt:
             pass
+        finally:
+            if executor:
+                executor.close_all("shutdown")
+                print(executor.summary())
     else:
         for i in range(min(WARMUP, len(df) - 1), len(df)): r.step(df, i)
     rep, (jp, mp) = r.finish()
