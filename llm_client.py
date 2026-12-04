@@ -1,6 +1,13 @@
-"""One interface over Groq / OpenRouter / a deterministic stub. Never raises: errors are returned."""
+"""One interface over Groq / Cloudflare / OpenRouter chat models, two forecast models
+(Clairic, Gemini Decision 1) and a deterministic stub. Never raises: errors are returned.
+
+Chat models return the decision JSON themselves. Forecast models return numbers; CODE turns
+them into the same decision JSON (long / short / close / wait), so agent.py, risk.py and the
+shadow scorer treat all five agents identically.
+"""
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -23,6 +30,7 @@ class LLMClient:
         raise NotImplementedError
 
 
+# ---------------------------------------------------------------- stub
 class StubClient(LLMClient):
     """Deterministic fake: fades stretches >= 20 bps, else waits. Lets the pipeline run offline."""
 
@@ -44,47 +52,67 @@ class StubClient(LLMClient):
                 out = {"action": "wait", "confidence": 0.5, "horizon_min": 30,
                        "thesis": "No clear edge.", "invalidation_price": 0.0}
             text = json.dumps(out)
-        except Exception as e:  # pragma: no cover
+        except Exception:  # pragma: no cover
             text = "not json"
         return LLMResult(text, self.model_id, time.time() - t0)
 
 
+# ---------------------------------------------------------------- chat models
+# optional per-model parameters; if the API answers 400 the call is retried once without them
+EXTRA_PARAMS = {
+    "openai/gpt-oss-120b": {"reasoning_effort": "low", "response_format": {"type": "json_object"}},
+    "qwen/qwen3.8-27b": {"reasoning_effort": "none", "response_format": {"type": "json_object"}},
+    "@cf/zai-org/glm-4.7-flash": {"chat_template_kwargs": {"enable_thinking": False}},
+}
+MIN_GAP_S = {"groq": 15.0, "cloudflare": 5.0}    # openrouter gap comes from cfg.openrouter_rpm
+
+
 class OpenAICompatClient(LLMClient):
-    """Groq and OpenRouter both speak the OpenAI chat-completions protocol."""
+    """Groq, Cloudflare Workers AI and OpenRouter all speak the OpenAI chat-completions protocol."""
     URLS = {
         "groq": "https://api.groq.com/openai/v1/chat/completions",
         "openrouter": "https://openrouter.ai/api/v1/chat/completions",
+        "cloudflare": "https://api.cloudflare.com/client/v4/accounts/{acct}/ai/v1/chat/completions",
     }
-    KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+    KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN"}
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.url = self.URLS[cfg.provider]
+        self.url = self.URLS[cfg.provider].format(acct=os.getenv("CLOUDFLARE_ACCOUNT_ID", ""))
         self.key = os.getenv(self.KEYS[cfg.provider], "")
+        if cfg.provider == "cloudflare" and not os.getenv("CLOUDFLARE_ACCOUNT_ID"):
+            self.key = ""        # reported as missing_api_key
         self._last = 0.0
+
+    def _post(self, payload):
+        return requests.post(self.url, headers={"Authorization": f"Bearer {self.key}"},
+                             json=payload, timeout=self.cfg.llm_timeout_s)
 
     def complete(self, system: str, user: str) -> LLMResult:
         if not self.key:
             return LLMResult("", self.cfg.model_id, 0.0, error="missing_api_key")
-        # throttle: minimum gap between calls (Groq free tier has an 8K tokens/min cap)
-        min_gap = 60.0 / self.cfg.openrouter_rpm if self.cfg.provider == "openrouter" else 15.0
+        min_gap = 60.0 / self.cfg.openrouter_rpm if self.cfg.provider == "openrouter" \
+            else MIN_GAP_S.get(self.cfg.provider, 5.0)
         wait = self._last + min_gap - time.time()
         if wait > 0:
             time.sleep(wait)
         t0 = time.time()
         err = None
+        base = {"model": self.cfg.model_id, "temperature": 0, "max_tokens": 1500,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        extra = EXTRA_PARAMS.get(self.cfg.model_id, {})
         for attempt in range(self.cfg.llm_max_retries + 1):
             self._last = time.time()
             try:
-                r = requests.post(
-                    self.url,
-                    headers={"Authorization": f"Bearer {self.key}"},
-                    json={"model": self.cfg.model_id, "temperature": 0,
-                          "messages": [{"role": "system", "content": system},
-                                       {"role": "user", "content": user}]},
-                    timeout=self.cfg.llm_timeout_s)
+                r = self._post({**base, **extra})
+                if r.status_code == 400 and extra:          # optional params rejected: drop them for good
+                    extra = {}
+                    r = self._post(base)
                 if r.status_code == 200:
-                    txt = r.json()["choices"][0]["message"]["content"]
+                    j = r.json()
+                    j = j.get("result", j)
+                    txt = j["choices"][0]["message"].get("content") or ""
+                    txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
                     return LLMResult(txt, self.cfg.model_id, time.time() - t0)
                 err = f"http_{r.status_code}"
                 if r.status_code == 429 and attempt < self.cfg.llm_max_retries:
@@ -94,9 +122,161 @@ class OpenAICompatClient(LLMClient):
         return LLMResult("", self.cfg.model_id, time.time() - t0, error=err)
 
 
+# ---------------------------------------------------------------- forecast models
+def _cdf(points, x):
+    """points: increasing [(value, cumulative prob)]; linear interpolation."""
+    if x <= points[0][0]:
+        return 0.0
+    for (x0, c0), (x1, c1) in zip(points, points[1:]):
+        if x <= x1:
+            return c1 if x1 == x0 else c0 + (c1 - c0) * (x - x0) / (x1 - x0)
+    return 1.0
+
+
+def forecast_to_decision(fc: dict, facts: dict, open_positions: list, cfg: Config, name: str) -> dict:
+    """fc = {p_up, p_down, exp_bps}. Code-only rule (same thresholds as the 60m plan):
+    long/short when p >= fc_min_prob and |expected move| >= fc_min_move_bps; an open position
+    whose side is opposed by such a signal is closed; otherwise wait."""
+    px = float(facts["price"])
+    p_up, p_down, exp = fc["p_up"], fc["p_down"], fc["exp_bps"]
+    side = None
+    if p_up >= cfg.fc_min_prob and exp >= cfg.fc_min_move_bps:
+        side = "long"
+    elif p_down >= cfg.fc_min_prob and exp <= -cfg.fc_min_move_bps:
+        side = "short"
+    thesis = f"{name}: p_up {p_up:.2f}, p_down {p_down:.2f}, expected {exp:+.0f} bps over 60m."
+    conf = round(max(p_up, p_down), 3)
+    if side:
+        for p in open_positions:                       # signal flipped against an open position
+            if p["side"] != side:
+                return {"action": "close", "position_id": p["id"], "confidence": conf,
+                        "horizon_min": cfg.fc_horizon_min, "thesis": thesis + " Signal flipped.",
+                        "invalidation_price": 0.0}
+        if not facts.get("has_open_positions_full"):
+            sgn = 1 if side == "long" else -1
+            return {"action": side, "confidence": conf, "horizon_min": cfg.fc_horizon_min,
+                    "thesis": thesis, "invalidation_price": px * (1 - sgn * cfg.fc_stop_bps / 1e4)}
+    return {"action": "wait", "confidence": conf, "horizon_min": cfg.fc_horizon_min,
+            "thesis": thesis + " No trade.", "invalidation_price": 0.0}
+
+
+class ForecastClient(LLMClient):
+    """Base for models that output a 60-minute forecast instead of a decision."""
+    NAME = "forecast"
+    MIN_GAP = 5.0
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self._last = 0.0
+
+    def keys_ok(self) -> bool:
+        raise NotImplementedError
+
+    def forecast(self, facts: dict, summary: str) -> dict:
+        raise NotImplementedError
+
+    def complete(self, system: str, user: str) -> LLMResult:
+        mid = self.cfg.model_id
+        if not self.keys_ok():
+            return LLMResult("", mid, 0.0, error="missing_api_key")
+        wait = self._last + self.MIN_GAP - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        t0 = time.time()
+        try:
+            summary = user.split("SUMMARY:")[1].split("\nFACTS_JSON:")[0].strip()
+            facts = json.loads(user.split("FACTS_JSON:")[1].split("\nOPEN_POSITIONS")[0])
+            opens = json.loads(user.split("OPEN_POSITIONS:")[1].split("\nRECENT_JOURNAL")[0])
+        except Exception:
+            return LLMResult("", mid, 0.0, error="prompt_parse_failed")
+        self._last = time.time()
+        try:
+            fc = self.forecast(facts, summary)
+            out = forecast_to_decision(fc, facts, opens, self.cfg, self.NAME)
+            return LLMResult(json.dumps(out), mid, time.time() - t0)
+        except requests.HTTPError as e:
+            return LLMResult("", mid, time.time() - t0, error=f"http_{e.response.status_code}")
+        except Exception as e:
+            return LLMResult("", mid, time.time() - t0, error=f"exc_{type(e).__name__}")
+
+
+def _state_text(facts, summary):
+    return f"{summary}\nFACTS_JSON:{json.dumps(facts)}"
+
+
+class ClairicClient(ForecastClient):
+    NAME = "clairic"
+    BOUND = 300
+    STEPS, STEP_MIN = 12, 5
+
+    def keys_ok(self):
+        return bool(os.getenv("CLOUDFLARE_API_TOKEN") and os.getenv("CLOUDFLARE_ACCOUNT_ID"))
+
+    def forecast(self, facts, summary):
+        b = self.BOUND
+        payload = {"model": "clairic", "state": _state_text(facts, summary), "fields": {"path": {
+            "type": "forecast", "horizon": self.STEPS, "interval": "step", "min": -b, "max": b, "unit": "bps",
+            "instructions": f"BTCUSD price change in basis points from the current price at the end of each of the "
+                            f"next {self.STEPS} steps of {self.STEP_MIN} minutes. Step 1 is {self.STEP_MIN} minutes "
+                            f"ahead, the last step is {self.STEPS * self.STEP_MIN} minutes ahead."}}}
+        url = (f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CLOUDFLARE_ACCOUNT_ID']}"
+               f"/ai/run/{self.cfg.model_id}")
+        r = requests.post(url, headers={"Authorization": f"Bearer {os.environ['CLOUDFLARE_API_TOKEN']}"},
+                          json=payload, timeout=self.cfg.llm_timeout_s)
+        r.raise_for_status()
+        j = r.json()
+        j = j.get("result", j)
+        last = j["answers"]["path"]["steps"][-1]
+        q10, q50, q90 = sorted((float(last["p10"]), float(last["median"]), float(last["p90"])))
+        exp = float(last["mean"]) if last.get("mean") is not None else q50
+        pts = [(-b, 0.0), (q10, 0.1), (q50, 0.5), (q90, 0.9), (b, 1.0)]
+        f = self.cfg.fc_flat_bps
+        down, up = _cdf(pts, -f), 1 - _cdf(pts, f)
+        return {"p_up": up, "p_down": down, "exp_bps": exp}
+
+
+class GeminiClient(ForecastClient):
+    """Gemini Decision 1 picks probabilities over move buckets for the 60-minute point only."""
+    NAME = "gemini-decision-1"
+    URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
+
+    def keys_ok(self):
+        return bool(os.getenv("GEMINI_API_KEY"))
+
+    def _buckets(self):
+        f = self.cfg.fc_flat_bps
+        # name: (representative bps, description)
+        return {"d4": (-80, "down more than 60 bps"), "d3": (-43, "down 30 to 60 bps"),
+                "d2": (-21, "down 15 to 30 bps"), "d1": (-9, f"down {f:g} to 15 bps"),
+                "flat": (0, f"within {f:g} bps of the current price"), "u1": (9, f"up {f:g} to 15 bps"),
+                "u2": (21, "up 15 to 30 bps"), "u3": (43, "up 30 to 60 bps"), "u4": (80, "up more than 60 bps")}
+
+    def forecast(self, facts, summary):
+        bk = self._buckets()
+        payload = {"model": "gemini-decision-1", "input": _state_text(facts, summary), "questions": {"m60": {
+            "type": "choice", "criteria": {k: v[1] for k, v in bk.items()},
+            "instructions": "Where will BTCUSD be 60 minutes from now, compared with the current price?"}}}
+        r = requests.post(self.URL, headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+                          json=payload, timeout=self.cfg.llm_timeout_s)
+        r.raise_for_status()
+        p = r.json()["answers"]["m60"]["probabilities"]
+        d = {k: float(p.get(k, 0.0)) for k in bk}
+        s = sum(d.values())
+        if not 0.9 <= s <= 1.1:
+            raise ValueError("bucket probabilities do not sum to 1")
+        d = {k: v / s for k, v in d.items()}
+        return {"p_up": sum(d[k] for k in ("u1", "u2", "u3", "u4")),
+                "p_down": sum(d[k] for k in ("d1", "d2", "d3", "d4")),
+                "exp_bps": sum(d[k] * bk[k][0] for k in bk)}
+
+
 def make_client(cfg: Config = CFG) -> LLMClient:
     if cfg.provider == "stub":
         return StubClient(cfg.model_id)
     if cfg.provider in OpenAICompatClient.URLS:
         return OpenAICompatClient(cfg)
+    if cfg.provider == "clairic":
+        return ClairicClient(cfg)
+    if cfg.provider == "gemini":
+        return GeminiClient(cfg)
     raise ValueError(f"unknown provider {cfg.provider}")

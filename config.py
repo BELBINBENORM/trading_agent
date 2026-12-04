@@ -20,6 +20,22 @@ class Config:
     llm_max_retries: int = 1               # failed requests count against free limits
     openrouter_rpm: int = 20
 
+    # --- multi-agent: each agent = one model, its own book, journal, daily-loss file, magic number ---
+    # (name, provider, model_id). providers: groq | cloudflare (chat), clairic | gemini (forecast models)
+    agents: tuple = (
+        ("gpt-oss-120b",      "groq",       "openai/gpt-oss-120b"),
+        ("qwen3.8-27b",       "groq",       "qwen/qwen3.8-27b"),
+        ("glm-4.7-flash",     "cloudflare", "@cf/zai-org/glm-4.7-flash"),
+        ("clairic",           "clairic",    "@cf/cloudflare/clairic"),
+        ("gemini-decision-1", "gemini",     "gemini-decision-1"),
+    )
+    # forecast models (clairic, gemini) are turned into long/short/wait by CODE with these thresholds
+    fc_min_prob: float = 0.58              # p_up (long) or p_down (short) at least this
+    fc_min_move_bps: float = 6.0           # expected 60-min move at least ~2x the 2.9 bps cost
+    fc_stop_bps: float = 40.0              # stop distance for forecast-model entries (risk gate still clamps 20-60)
+    fc_flat_bps: float = 5.0               # |move| below this counts as "flat" when reading distributions
+    fc_horizon_min: int = 60
+
     # --- costs (plan: 2.9 bps round trip until live-account check) ---
     spread_bps_default: float = 2.44
     slippage_bps: float = 0.5              # ROUND-TRIP total (half per leg); spread 2.44 + 0.5 ~ 2.9 bps

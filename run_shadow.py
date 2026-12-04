@@ -3,6 +3,11 @@
   python run_shadow.py --source synthetic --days 5
   python run_shadow.py --source csv --csv bars.csv
   python run_shadow.py --source mt5 --live        # Windows + MetaTrader5, polls for new closed bars
+
+Default = 5 agents (config.AGENTS), each with its own book/journal/risk state/magic number:
+  python run_shadow.py --source mt5 --live --agents gpt-oss-120b,clairic
+  python run_shadow.py --source synthetic --provider stub      # offline: 5 stub agents
+  python run_shadow.py --single                                # old single-agent mode (.env LLM_*)
 """
 import argparse
 import os
@@ -45,10 +50,13 @@ class Book:
 
 
 class ShadowRunner:
-    def __init__(self, cfg=CFG, run_id=None, client=None, executor=None):
+    def __init__(self, cfg=CFG, run_id=None, client=None, executor=None, agent_name=None):
         assert cfg.shadow_only, "Phase 1 is shadow only"
         self.cfg = cfg
-        self.run_id = run_id or time.strftime("%Y%m%d_%H%M%S")
+        self.agent_name = agent_name
+        base = run_id or time.strftime("%Y%m%d_%H%M%S")
+        # one agent = its own run id, so its journal, daily-loss file, trades and report are separate
+        self.run_id = f"{base}_{agent_name}" if agent_name else base
         self.client = client or make_client(cfg)
         self.executor = executor     # DemoExecutor or None (shadow only)
         os.makedirs(cfg.state_dir, exist_ok=True)
@@ -139,6 +147,55 @@ class ShadowRunner:
         return rep, write_report(rep, self.cfg.report_dir)
 
 
+class MultiShadowRunner:
+    """N agents (one model each) on the same bars. Every agent has its OWN book, journal, daily-loss
+    state, trigger budget, baselines and (with --execute-demo) its own MT5 magic number. Nothing is
+    shared between agents except the market data, so an agent only ever sees its own trades."""
+
+    def __init__(self, cfg=CFG, run_id=None, names=None, provider=None, model=None, executors=None):
+        self.cfg = cfg
+        self.base_id = run_id or time.strftime("%Y%m%d_%H%M%S")
+        roster = [a for a in cfg.agents if not names or a[0] in names]
+        if names and len(roster) != len(names):
+            raise ValueError(f"unknown agent in {names}; known: {[a[0] for a in cfg.agents]}")
+        self.agents = {}
+        for idx, (name, prov, mid) in enumerate(roster):
+            c = replace(cfg, provider=provider or prov, model_id=model or (f"stub-{name}" if provider == "stub" else mid),
+                        magic=cfg.magic + idx)
+            ex = (executors or {}).get(name)
+            self.agents[name] = ShadowRunner(c, self.base_id, executor=ex, agent_name=name)
+
+    def step(self, df, i):
+        for name, r in self.agents.items():      # sequential: MT5 calls are not thread-safe
+            try:
+                r.step(df, i)
+            except Exception as e:               # one broken agent never stops the others
+                print(f"[{name}] step error: {type(e).__name__}: {e}")
+
+    def finish(self):
+        reps, rows = {}, []
+        for name, r in self.agents.items():
+            rep, paths = r.finish()
+            reps[name] = (rep, paths)
+            a = rep["agent"]
+            rows.append(f"| {name} | {rep['model_id']} | {a['n_trades_nonoverlap']} | {_n(a['mean_net_bps'])} | "
+                        f"[{_n(a['ci95_lo'])}, {_n(a['ci95_hi'])}] | {_n(a['win_rate'])} | {_n(a['worst_day_bps'])} | "
+                        f"{_n(rep['json_validity'])} | {rep['verdict'].split(':')[0]} |")
+        os.makedirs(self.cfg.report_dir, exist_ok=True)
+        lp = os.path.join(self.cfg.report_dir, f"{self.base_id}_leaderboard.md")
+        with open(lp, "w", encoding="utf-8") as f:
+            f.write("\n".join([f"# Leaderboard {self.base_id}", "",
+                               "Each agent traded its own book (non-overlapping trades, net of cost).", "",
+                               "| Agent | Model | Trades | Mean net bps | 95% day-block CI | Win rate | Worst day | JSON valid | Verdict |",
+                               "|---|---|---|---|---|---|---|---|---|", *rows, "",
+                               "_Demo/shadow only. Not financial advice. Compare against each agent's own baselines in its report._"]))
+        return reps, lp
+
+
+def _n(x):
+    return "n/a" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{x:.2f}"
+
+
 def load(args):
     if args.source == "synthetic":
         return mt5_feed.synthetic(days=args.days, seed=args.seed)
@@ -154,6 +211,9 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--live", action="store_true", help="poll MT5 for new closed bars until Ctrl-C")
     ap.add_argument("--provider"); ap.add_argument("--model")
+    ap.add_argument("--agents", help="comma-separated agent names (default: all 5 in config.AGENTS)")
+    ap.add_argument("--single", action="store_true",
+                    help="old behaviour: ONE agent from LLM_PROVIDER / LLM_MODEL in .env")
     ap.add_argument("--hedge", action="store_true", help="allow long and short open at the same time")
     ap.add_argument("--execute-demo", action="store_true",
                     help="also send real orders to the MT5 DEMO account (needs --live --source mt5)")
@@ -164,15 +224,25 @@ def main():
     if a.hedge: cfg = replace(cfg, hedge_enabled=True)
     if a.provider: cfg = replace(cfg, provider=a.provider)
     if a.model: cfg = replace(cfg, model_id=a.model)
-    executor = None
-    if a.execute_demo:
-        from executor import DemoExecutor
-        rid = time.strftime("%Y%m%d_%H%M%S")
-        executor = DemoExecutor(cfg, rid)
+    rid = time.strftime("%Y%m%d_%H%M%S")
+    names = [x.strip() for x in a.agents.split(",")] if a.agents else None
+    executors = {}
+    if a.single:
+        executor = None
+        if a.execute_demo:
+            from executor import DemoExecutor
+            executor = DemoExecutor(cfg, rid)
+            executors = {"single": executor}
         r = ShadowRunner(cfg, run_id=rid, executor=executor)
     else:
-        r = ShadowRunner(cfg)
-    print(f"hedge={'ON' if cfg.hedge_enabled else 'off'} | demo orders={'ON' if executor else 'off (shadow only)'}")
+        if a.execute_demo:      # one executor per agent, each with its own magic number (own orders only)
+            from executor import DemoExecutor
+            roster = [x for x in cfg.agents if not names or x[0] in names]
+            for idx, (name, _, _) in enumerate(roster):
+                executors[name] = DemoExecutor(replace(cfg, magic=cfg.magic + idx), f"{rid}_{name}")
+        r = MultiShadowRunner(cfg, rid, names=names, provider=a.provider, model=a.model, executors=executors)
+    print(f"agents={'single' if a.single else list(r.agents)} | hedge={'ON' if cfg.hedge_enabled else 'off'} | "
+          f"demo orders={'ON' if executors else 'off (shadow only)'}")
     df = load(a)
     if a.live:
         last = df.index[-1]          # skip history: only act on bars that close from now on
@@ -195,13 +265,19 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
-            if executor:
-                executor.close_all("shutdown")
-                print(executor.summary())
+            for ex in executors.values():
+                ex.close_all("shutdown")
+                print(ex.summary())
     else:
         for i in range(min(WARMUP, len(df) - 1), len(df)): r.step(df, i)
-    rep, (jp, mp) = r.finish()
-    print(open(mp).read()); print(f"\nwritten: {jp}, {mp}")
+    if a.single:
+        rep, (jp, mp) = r.finish()
+        print(open(mp).read()); print(f"\nwritten: {jp}, {mp}")
+    else:
+        reps, lp = r.finish()
+        print(open(lp, encoding="utf-8").read())
+        for name, (rep, (jp, mp)) in reps.items():
+            print(f"[{name}] {mp}")
 
 
 if __name__ == "__main__":
