@@ -12,13 +12,15 @@ def _leg_cost_bps(bar, cfg):
     return float(bar["spread_bps"]) / 2 + cfg.slippage_bps / 2
 
 
-def new_position(pid, side, decision_px, stop_bps, horizon_min, thesis, setup, decided_ts, cfg=CFG):
+def new_position(pid, side, decision_px, stop_bps, horizon_min, thesis, setup, decided_ts, cfg=CFG,
+                 target_px=None, expected_min=None, next_check_at=None):
     sgn = 1 if side == "long" else -1
     return {"id": pid, "side": side, "decision_px": decision_px, "stop_bps": stop_bps,
             "stop_px": decision_px * (1 - sgn * stop_bps / 1e4), "horizon_min": horizon_min,
             "thesis": thesis, "setup": setup, "decided_at": decided_ts,
             "opened_at": None, "entry_px": None, "entry_raw": None,
-            "unrealised_bps": 0.0, "age_min": 0.0, "close_requested": False, "reviewed": False}
+            "unrealised_bps": 0.0, "age_min": 0.0, "close_requested": False, "reviewed": False,
+            "target_px": target_px, "expected_min": expected_min, "next_check_at": next_check_at}
 
 
 def mark(pos, price, ts):
@@ -38,7 +40,8 @@ def _finish(pos, exit_raw, exit_ts, bar, reason, cfg):
     return {"id": pos["id"], "side": pos["side"], "setup": pos["setup"], "thesis": pos["thesis"],
             "entry_ts": pos["opened_at"], "exit_ts": exit_ts, "entry_raw": pos["entry_raw"],
             "exit_raw": exit_raw, "gross_bps": gross, "net_bps": net, "exit_reason": reason,
-            "stop_bps": pos["stop_bps"], "horizon_min": pos["horizon_min"]}
+            "stop_bps": pos["stop_bps"], "horizon_min": pos["horizon_min"],
+            "target_px": pos.get("target_px"), "expected_min": pos.get("expected_min")}
 
 
 def advance(pos, ts, bar, cfg=CFG):
@@ -59,5 +62,11 @@ def advance(pos, ts, bar, cfg=CFG):
         return _finish(pos, min(stop, float(bar["open"])), ts, bar, "stop", cfg)
     if pos["side"] == "short" and bar["high"] >= stop:
         return _finish(pos, max(stop, float(bar["open"])), ts, bar, "stop", cfg)
+    tp = pos.get("target_px")                       # target is checked after the stop (stop first if both are in one bar)
+    if tp is not None:
+        if pos["side"] == "long" and bar["high"] >= tp:
+            return _finish(pos, max(tp, float(bar["open"])), ts, bar, "target", cfg)
+        if pos["side"] == "short" and bar["low"] <= tp:
+            return _finish(pos, min(tp, float(bar["open"])), ts, bar, "target", cfg)
     mark(pos, float(bar["close"]), ts)
     return None

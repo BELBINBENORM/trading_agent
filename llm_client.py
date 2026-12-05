@@ -14,7 +14,7 @@ from typing import Optional
 
 import requests
 
-from config import CFG, Config
+from config import AGENT_OPTS, CFG, Config
 
 
 @dataclass
@@ -57,6 +57,11 @@ class StubClient(LLMClient):
         return LLMResult(text, self.model_id, time.time() - t0)
 
 
+def _opts(cfg: Config) -> dict:
+    """AGENTn_ options from .env for this agent (api_key, base_url, account_id, min_gap_s, extra)."""
+    return AGENT_OPTS.get(cfg.agent_name, {})
+
+
 # ---------------------------------------------------------------- chat models
 # optional per-model parameters; if the API answers 400 the call is retried once without them
 EXTRA_PARAMS = {
@@ -68,20 +73,29 @@ MIN_GAP_S = {"groq": 15.0, "cloudflare": 5.0}    # openrouter gap comes from cfg
 
 
 class OpenAICompatClient(LLMClient):
-    """Groq, Cloudflare Workers AI and OpenRouter all speak the OpenAI chat-completions protocol."""
+    """Groq, Cloudflare, OpenRouter, OpenAI and any 'custom' OpenAI-compatible endpoint.
+    Per agent (.env AGENTn_API_KEY / AGENTn_BASE_URL / AGENTn_MIN_GAP_S / AGENTn_EXTRA_JSON) you can
+    switch to a paid key or another endpoint without touching code."""
     URLS = {
         "groq": "https://api.groq.com/openai/v1/chat/completions",
         "openrouter": "https://openrouter.ai/api/v1/chat/completions",
+        "openai": "https://api.openai.com/v1/chat/completions",
         "cloudflare": "https://api.cloudflare.com/client/v4/accounts/{acct}/ai/v1/chat/completions",
+        "custom": "",
     }
-    KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN"}
+    KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY", "openai": "OPENAI_API_KEY",
+            "cloudflare": "CLOUDFLARE_API_TOKEN", "custom": "CUSTOM_API_KEY"}
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.url = self.URLS[cfg.provider].format(acct=os.getenv("CLOUDFLARE_ACCOUNT_ID", ""))
-        self.key = os.getenv(self.KEYS[cfg.provider], "")
-        if cfg.provider == "cloudflare" and not os.getenv("CLOUDFLARE_ACCOUNT_ID"):
+        o = _opts(cfg)
+        acct = o.get("account_id") or os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
+        self.url = (o.get("base_url") or self.URLS[cfg.provider]).format(acct=acct)
+        self.key = o.get("api_key") or os.getenv(self.KEYS[cfg.provider], "")
+        if not self.url or (cfg.provider == "cloudflare" and not acct):
             self.key = ""        # reported as missing_api_key
+        self.min_gap = o.get("min_gap_s")
+        self.extra = o["extra"] if "extra" in o else EXTRA_PARAMS.get(cfg.model_id, {})
         self._last = 0.0
 
     def _post(self, payload):
@@ -91,8 +105,8 @@ class OpenAICompatClient(LLMClient):
     def complete(self, system: str, user: str) -> LLMResult:
         if not self.key:
             return LLMResult("", self.cfg.model_id, 0.0, error="missing_api_key")
-        min_gap = 60.0 / self.cfg.openrouter_rpm if self.cfg.provider == "openrouter" \
-            else MIN_GAP_S.get(self.cfg.provider, 5.0)
+        min_gap = self.min_gap if self.min_gap is not None else (
+            60.0 / self.cfg.openrouter_rpm if self.cfg.provider == "openrouter" else MIN_GAP_S.get(self.cfg.provider, 2.0))
         wait = self._last + min_gap - time.time()
         if wait > 0:
             time.sleep(wait)
@@ -100,13 +114,13 @@ class OpenAICompatClient(LLMClient):
         err = None
         base = {"model": self.cfg.model_id, "temperature": 0, "max_tokens": 1500,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        extra = EXTRA_PARAMS.get(self.cfg.model_id, {})
+        extra = self.extra
         for attempt in range(self.cfg.llm_max_retries + 1):
             self._last = time.time()
             try:
                 r = self._post({**base, **extra})
                 if r.status_code == 400 and extra:          # optional params rejected: drop them for good
-                    extra = {}
+                    extra = self.extra = {}
                     r = self._post(base)
                 if r.status_code == 200:
                     j = r.json()
@@ -117,6 +131,41 @@ class OpenAICompatClient(LLMClient):
                 err = f"http_{r.status_code}"
                 if r.status_code == 429 and attempt < self.cfg.llm_max_retries:
                     time.sleep(min(float(r.headers.get("retry-after", 20)), 60))
+            except Exception as e:
+                err = f"exc_{type(e).__name__}"
+        return LLMResult("", self.cfg.model_id, time.time() - t0, error=err)
+
+
+class AnthropicClient(LLMClient):
+    """Claude models through the Anthropic Messages API (.env: provider=anthropic, ANTHROPIC_API_KEY)."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        o = _opts(cfg)
+        self.url = o.get("base_url") or "https://api.anthropic.com/v1/messages"
+        self.key = o.get("api_key") or os.getenv("ANTHROPIC_API_KEY", "")
+        self.min_gap = o.get("min_gap_s", 1.0)
+        self._last = 0.0
+
+    def complete(self, system: str, user: str) -> LLMResult:
+        if not self.key:
+            return LLMResult("", self.cfg.model_id, 0.0, error="missing_api_key")
+        wait = self._last + self.min_gap - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        t0 = time.time()
+        err = None
+        for attempt in range(self.cfg.llm_max_retries + 1):
+            self._last = time.time()
+            try:
+                r = requests.post(self.url, timeout=self.cfg.llm_timeout_s,
+                                  headers={"x-api-key": self.key, "anthropic-version": "2023-06-01"},
+                                  json={"model": self.cfg.model_id, "max_tokens": 1000, "temperature": 0,
+                                        "system": system, "messages": [{"role": "user", "content": user}]})
+                if r.status_code == 200:
+                    txt = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+                    return LLMResult(txt, self.cfg.model_id, time.time() - t0)
+                err = f"http_{r.status_code}"
             except Exception as e:
                 err = f"exc_{type(e).__name__}"
         return LLMResult("", self.cfg.model_id, time.time() - t0, error=err)
@@ -155,6 +204,8 @@ def forecast_to_decision(fc: dict, facts: dict, open_positions: list, cfg: Confi
         if not facts.get("has_open_positions_full"):
             sgn = 1 if side == "long" else -1
             return {"action": side, "confidence": conf, "horizon_min": cfg.fc_horizon_min,
+                    "expected_minutes": cfg.fc_horizon_min, "next_check_min": 30,
+                    "target_price": px * (1 + exp / 1e4),            # the model's own expected 60-minute move
                     "thesis": thesis, "invalidation_price": px * (1 - sgn * cfg.fc_stop_bps / 1e4)}
     return {"action": "wait", "confidence": conf, "horizon_min": cfg.fc_horizon_min,
             "thesis": thesis + " No trade.", "invalidation_price": 0.0}
@@ -168,6 +219,9 @@ class ForecastClient(LLMClient):
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self._last = 0.0
+
+    def _key(self, env_name):
+        return _opts(self.cfg).get("api_key") or os.getenv(env_name, "")
 
     def keys_ok(self) -> bool:
         raise NotImplementedError
@@ -210,18 +264,18 @@ class ClairicClient(ForecastClient):
     STEPS, STEP_MIN = 12, 5
 
     def keys_ok(self):
-        return bool(os.getenv("CLOUDFLARE_API_TOKEN") and os.getenv("CLOUDFLARE_ACCOUNT_ID"))
+        return bool(self._key("CLOUDFLARE_API_TOKEN") and (_opts(self.cfg).get("account_id") or os.getenv("CLOUDFLARE_ACCOUNT_ID")))
 
     def forecast(self, facts, summary):
         b = self.BOUND
-        payload = {"model": "clairic", "state": _state_text(facts, summary), "fields": {"path": {
+        payload = {"model": self.cfg.model_id.split("/")[-1], "state": _state_text(facts, summary), "fields": {"path": {
             "type": "forecast", "horizon": self.STEPS, "interval": "step", "min": -b, "max": b, "unit": "bps",
             "instructions": f"BTCUSD price change in basis points from the current price at the end of each of the "
                             f"next {self.STEPS} steps of {self.STEP_MIN} minutes. Step 1 is {self.STEP_MIN} minutes "
                             f"ahead, the last step is {self.STEPS * self.STEP_MIN} minutes ahead."}}}
-        url = (f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CLOUDFLARE_ACCOUNT_ID']}"
-               f"/ai/run/{self.cfg.model_id}")
-        r = requests.post(url, headers={"Authorization": f"Bearer {os.environ['CLOUDFLARE_API_TOKEN']}"},
+        acct = _opts(self.cfg).get("account_id") or os.environ["CLOUDFLARE_ACCOUNT_ID"]
+        url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{self.cfg.model_id}"
+        r = requests.post(url, headers={"Authorization": f"Bearer {self._key('CLOUDFLARE_API_TOKEN')}"},
                           json=payload, timeout=self.cfg.llm_timeout_s)
         r.raise_for_status()
         j = r.json()
@@ -241,7 +295,7 @@ class GeminiClient(ForecastClient):
     URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 
     def keys_ok(self):
-        return bool(os.getenv("GEMINI_API_KEY"))
+        return bool(self._key("GEMINI_API_KEY"))
 
     def _buckets(self):
         f = self.cfg.fc_flat_bps
@@ -253,10 +307,10 @@ class GeminiClient(ForecastClient):
 
     def forecast(self, facts, summary):
         bk = self._buckets()
-        payload = {"model": "gemini-decision-1", "input": _state_text(facts, summary), "questions": {"m60": {
+        payload = {"model": self.cfg.model_id, "input": _state_text(facts, summary), "questions": {"m60": {
             "type": "choice", "criteria": {k: v[1] for k, v in bk.items()},
             "instructions": "Where will BTCUSD be 60 minutes from now, compared with the current price?"}}}
-        r = requests.post(self.URL, headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+        r = requests.post(self.URL, headers={"x-goog-api-key": self._key("GEMINI_API_KEY")},
                           json=payload, timeout=self.cfg.llm_timeout_s)
         r.raise_for_status()
         p = r.json()["answers"]["m60"]["probabilities"]
@@ -275,6 +329,8 @@ def make_client(cfg: Config = CFG) -> LLMClient:
         return StubClient(cfg.model_id)
     if cfg.provider in OpenAICompatClient.URLS:
         return OpenAICompatClient(cfg)
+    if cfg.provider == "anthropic":
+        return AnthropicClient(cfg)
     if cfg.provider == "clairic":
         return ClairicClient(cfg)
     if cfg.provider == "gemini":

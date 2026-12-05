@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trading Agents</title>
+<style>
+:root{--bg:#f6f6f5;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e8e8e6;--up:#00a37a;--dn:#e0443f;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac}
+@media (prefers-color-scheme:dark){:root{--bg:#101010;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#2c2c2c;--up:#2bc79a;--dn:#ef6a65;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b}}
+*{box-sizing:border-box}body{margin:0 auto;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;padding:16px;max-width:1280px}
+h1{font-size:19px;margin:0}h2{font-size:15px;margin:0 0 4px}.sub{color:var(--ink2);margin:0 0 8px}
+.card{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:14px;margin-top:12px;position:relative}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:12px}
+.tile{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:10px 12px}.tile b{display:block;font-size:21px}.tile span{color:var(--ink2);font-size:12px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:6px 0}.legend button{background:none;border:0;color:var(--ink);font:inherit;cursor:pointer;display:flex;align-items:center;gap:6px;padding:0}
+.legend button.off{opacity:.35}.key{width:14px;height:3px;border-radius:2px;display:inline-block}
+canvas{width:100%;display:block;touch-action:pan-y}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--grid);border-radius:8px;padding:8px 10px;font-size:12px;box-shadow:0 4px 14px #0003;display:none;z-index:2;white-space:nowrap}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:5px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}th{color:var(--ink2);font-weight:500;font-size:12px}th:first-child,td:first-child{text-align:left}
+td.l,th.l{text-align:left}.pos{color:var(--up)}.neg{color:var(--dn)}
+select{font:inherit;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:3px 6px}
+.verdict{font-size:12px;color:var(--ink2);white-space:normal;max-width:360px;text-align:left}
+</style></head><body>
+<h1>Trading agents <span id="sym" class="sub"></span></h1>
+<p class="sub" id="status">Loading…</p>
+<div class="legend" id="symbols" style="font-size:15px"></div>
+<div class="tiles" id="tiles"></div>
+
+<div class="card"><h2>Candles (1 minute) with each model's trades</h2>
+<p class="sub">Triangle = entry (up = long, down = short), circle = exit, dashed line joins them. Colour = model. Times are UTC.
+Window <select id="win"><option value="60">60 min</option><option value="120" selected>2 hours</option><option value="240">4 hours</option><option value="720">12 hours</option></select>
+Model <select id="who"></select></p>
+<div class="legend" id="legend"></div><canvas id="candles" height="460"></canvas><div class="tip"></div></div>
+
+<div class="card"><h2>Profit / loss per model (cumulative net bps, after cost)</h2>
+<p class="sub">Each step is one closed trade. Range <select id="pnlmode"><option value="cur">current run</option><option value="all">all history + current run</option></select></p>
+<canvas id="pnl" height="300"></canvas><div class="tip"></div></div>
+
+<div class="card"><h2>Score per model</h2>
+<p class="sub">Non-overlapping trades, net of cost, 95% day-block interval. A model is only interesting if it beats ALL baselines AND its interval stays above 0. Small samples prove nothing (SE ≈ 4 bps at 150 trades).
+Range <select id="scoremode"><option value="cur">current run</option><option value="all">all history + current run (same model only)</option></select></p>
+<div class="scroll"><table id="score"></table></div></div>
+
+<div class="card"><h2>Why quiet? Trigger status per model</h2>
+<p class="sub">A model is called only when the last <span id="qw">10</span> minutes move more than the threshold, or an open trade needs a review. Limits: cooldown, calls per hour, calls per day.</p>
+<div class="scroll"><table id="quiet"></table></div></div>
+
+<div class="card"><h2>Trade history</h2>
+<p class="sub">Newest first. Model <select id="tw"></select> · showing up to 200 rows. Open positions show unrealised bps.</p>
+<div class="scroll"><table id="trades"></table></div></div>
+
+<div class="card"><h2>Model calls today (UTC day <span id="day"></span>)</h2>
+<div class="scroll"><table id="calls"></table></div></div>
+
+<script>
+const $=id=>document.getElementById(id),css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+let S=null,hidden=new Set(),SYM=null;
+const names=()=>S.agents.map(a=>a.name),color=n=>{const i=names().indexOf(n);return i<0?css("--ink"):css("--s"+(i%5+1))};
+const hm=t=>new Date(t*1000).toISOString().slice(11,16),dt=t=>t?new Date(t*1000).toISOString().slice(5,16).replace("T"," "):"–";
+const f1=v=>v==null||Number.isNaN(v)?"–":v.toFixed(1),f2=v=>v==null||Number.isNaN(v)?"–":v.toFixed(2),pc=v=>v==null||Number.isNaN(v)?"–":Math.round(v*100)+"%";
+const px=v=>v==null?"–":v.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+const cl=v=>v==null?"":v>0?"pos":v<0?"neg":"",esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const setup=(cv)=>{const dpr=devicePixelRatio||1,W=cv.clientWidth,H=+cv.dataset.h||(cv.dataset.h=cv.getAttribute("height"),+cv.dataset.h);
+  cv.width=W*dpr;cv.height=H*dpr;cv.style.height=H+"px";const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,W,H);g.font="11px system-ui";return{g,W,H}};
+const nice=(lo,hi)=>{const raw=(hi-lo)/5,mag=10**Math.floor(Math.log10(raw||1)),step=[1,2,5,10].map(m=>m*mag).find(s=>s>=raw);return step};
+
+function candles(){
+  const cv=$("candles"),{g,W,H}=setup(cv),L=4,R=70,T=10,B=22,who=$("who").value,mins=+$("win").value;
+  if(!S.bars.length){g.fillStyle=css("--ink2");g.fillText("Waiting for price data",12,30);return}
+  const t1=S.bars[S.bars.length-1][0]+60,t0=t1-mins*60,bars=S.bars.filter(b=>b[0]>=t0);
+  const tr=S.trades.filter(t=>(who==="all"||t.agent===who)&&!hidden.has(t.agent));
+  let lo=Math.min(...bars.map(b=>b[3])),hi=Math.max(...bars.map(b=>b[2]));const pad=(hi-lo)*.08||10;lo-=pad;hi+=pad;
+  const X=t=>L+(t-t0)/(t1-t0)*(W-L-R),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B);
+  g.strokeStyle=css("--grid");g.fillStyle=css("--ink2");g.lineWidth=1;const st=nice(lo,hi);
+  for(let v=Math.ceil(lo/st)*st;v<hi;v+=st){g.beginPath();g.moveTo(L,Y(v));g.lineTo(W-R,Y(v));g.stroke();g.fillText(v.toLocaleString("en-US"),W-R+6,Y(v)+4)}
+  const tick=60*(mins<=60?10:mins<=120?15:mins<=240?30:120);for(let t=Math.ceil(t0/tick)*tick;t<t1;t+=tick)g.fillText(hm(t),X(t)-14,H-6);
+  const w=Math.max(1,(W-L-R)/bars.length-1.5);
+  bars.forEach(b=>{const m=X(b[0])+w/2,up=b[4]>=b[1],c=css(up?"--up":"--dn");g.strokeStyle=g.fillStyle=c;g.beginPath();g.moveTo(m,Y(b[2]));g.lineTo(m,Y(b[3]));g.stroke();
+    const top=Y(Math.max(b[1],b[4])),h=Math.max(1,Math.abs(Y(b[1])-Y(b[4])));g.fillRect(m-w/2,top,w,h)});
+  const tri=(x,y,s,c,up)=>{g.fillStyle=c;g.strokeStyle=css("--surface");g.lineWidth=1.5;g.beginPath();up?(g.moveTo(x,y-s),g.lineTo(x-s,y+s*.8),g.lineTo(x+s,y+s*.8)):(g.moveTo(x,y+s),g.lineTo(x-s,y-s*.8),g.lineTo(x+s,y-s*.8));g.closePath();g.fill();g.stroke()};
+  tr.forEach(t=>{const c=color(t.agent),xe=X(t.entry_ts)+w/2,ye=Y(t.entry),end=t.exit_ts||t1;
+    if(end<t0||t.entry_ts>t1)return;
+    g.strokeStyle=c;g.lineWidth=1.4;g.setLineDash([4,3]);g.beginPath();g.moveTo(xe,ye);
+    if(t.exit!=null){g.lineTo(X(t.exit_ts)+w/2,Y(t.exit))}else g.lineTo(X(t1),ye);g.stroke();g.setLineDash([]);
+    tri(xe,ye,6,c,t.side==="long");
+    if(t.exit!=null){const xx=X(t.exit_ts)+w/2,yy=Y(t.exit);g.fillStyle=c;g.strokeStyle=css("--surface");g.beginPath();g.arc(xx,yy,4.5,0,7);g.fill();g.stroke()}
+    else if(t.target){g.strokeStyle=c;g.globalAlpha=.55;g.setLineDash([2,3]);g.beginPath();g.moveTo(xe,Y(t.target));g.lineTo(W-R,Y(t.target));g.stroke();g.setLineDash([]);g.globalAlpha=1;g.fillStyle=c;g.fillText("target",W-R+6,Y(t.target)+4);
+      if(t.stop){g.globalAlpha=.5;g.beginPath();g.moveTo(xe,Y(t.stop));g.lineTo(W-R,Y(t.stop));g.stroke();g.globalAlpha=1;g.fillText("stop",W-R+6,Y(t.stop)+4)}}
+    else if(t.stop){g.strokeStyle=c;g.globalAlpha=.5;g.beginPath();g.moveTo(xe,Y(t.stop));g.lineTo(W-R,Y(t.stop));g.stroke();g.globalAlpha=1;g.fillStyle=c;g.fillText("stop",W-R+6,Y(t.stop)+4)}});
+  const tip=cv.nextElementSibling;
+  cv.onpointermove=e=>{const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,t=t0+(mx-L)/(W-L-R)*(t1-t0);let rows="";
+    const hit=tr.filter(x=>Math.abs(x.entry_ts-t)<=90||(x.exit_ts&&Math.abs(x.exit_ts-t)<=90));
+    const b=bars.reduce((a,c)=>Math.abs(c[0]-t)<Math.abs(a[0]-t)?c:a);
+    rows=`<div>${hm(b[0])} O ${px(b[1])} H ${px(b[2])} L ${px(b[3])} C ${px(b[4])}</div>`+hit.map(x=>`<div><i class="key" style="background:${color(x.agent)}"></i> ${esc(x.agent)} ${x.side} ${x.id}: ${x.exit_ts&&Math.abs(x.exit_ts-t)<=90?"exit "+px(x.exit)+" ("+f1(x.net)+" bps, "+x.reason+")":"entry "+px(x.entry)+(x.target?" → target "+px(x.target):"")}</div>`).join("");
+    tip.innerHTML=rows;tip.style.display="block";const left=mx+cv.offsetLeft+14;tip.style.left=(left+tip.offsetWidth>W?left-tip.offsetWidth-28:left)+"px";tip.style.top=(cv.offsetTop+20)+"px"};
+  cv.onpointerleave=()=>tip.style.display="none";
+}
+
+function pnl(){
+  const cv=$("pnl"),{g,W,H}=setup(cv),L=4,R=60,T=10,B=22,all=$("pnlmode").value==="all";
+  const lines=S.agents.filter(a=>!hidden.has(a.name)).map(a=>{const raw=all?[...a.pnl_history,...a.pnl_current]:a.pnl_current;let c=0;
+    return{name:a.name,pts:raw.map(p=>[p[0],c+=p[1]])}}).filter(l=>l.pts.length);
+  g.fillStyle=css("--ink2");if(!lines.length){g.fillText("No closed trades yet",12,30);return}
+  const xs=lines.flatMap(l=>l.pts.map(p=>p[0])),ys=lines.flatMap(l=>l.pts.map(p=>p[1])).concat([0]);
+  let x0=Math.min(...xs),x1=Math.max(...xs,x0+3600),lo=Math.min(...ys),hi=Math.max(...ys);const pad=(hi-lo)*.1||10;lo-=pad;hi+=pad;
+  const X=t=>L+(t-x0)/(x1-x0)*(W-L-R),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B),st=nice(lo,hi);
+  g.strokeStyle=css("--grid");for(let v=Math.ceil(lo/st)*st;v<hi;v+=st){g.beginPath();g.moveTo(L,Y(v));g.lineTo(W-R,Y(v));g.stroke();g.fillText(v.toFixed(0),W-R+6,Y(v)+4)}
+  g.strokeStyle=css("--ink2");g.beginPath();g.moveTo(L,Y(0));g.lineTo(W-R,Y(0));g.stroke();
+  const n=5;for(let i=0;i<=n;i++){const t=x0+(x1-x0)*i/n;g.fillText(dt(t),X(t)-30,H-6)}
+  lines.forEach(l=>{g.strokeStyle=color(l.name);g.lineWidth=2;g.beginPath();let y=Y(0);g.moveTo(X(l.pts[0][0]),y);
+    l.pts.forEach(p=>{g.lineTo(X(p[0]),y);y=Y(p[1]);g.lineTo(X(p[0]),y)});g.lineTo(X(x1),y);g.stroke();
+    g.fillStyle=color(l.name);g.fillText(l.name.slice(0,14)+" "+f1(l.pts[l.pts.length-1][1]),Math.min(X(x1)-110,W-R-110),Math.max(12,y-6))});
+  const tip=cv.nextElementSibling;
+  cv.onpointermove=e=>{const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,t=x0+(mx-L)/(W-L-R)*(x1-x0);
+    tip.innerHTML=`<div>${dt(t)} UTC</div>`+lines.map(l=>{let v=0;l.pts.forEach(p=>{if(p[0]<=t)v=p[1]});return`<div><i class="key" style="background:${color(l.name)}"></i> ${esc(l.name)}: <b class="${cl(v)}">${f1(v)}</b> bps</div>`}).join("");
+    tip.style.display="block";const left=mx+cv.offsetLeft+14;tip.style.left=(left+tip.offsetWidth>W?left-tip.offsetWidth-28:left)+"px";tip.style.top=(cv.offsetTop+20)+"px"};
+  cv.onpointerleave=()=>tip.style.display="none";
+}
+
+function tables(){
+  const A=S.agents,tot=A.reduce((s,a)=>s+a.current.total,0),openN=A.reduce((s,a)=>s+a.open,0);
+  const best=[...A].sort((a,b)=>b.current.total-a.current.total)[0];
+  $("tiles").innerHTML=[["Price now",S.bars.length?px(S.bars[S.bars.length-1][4]):"–","last closed minute "+(S.last_bar?hm(S.last_bar)+" UTC":"")],
+    ["Models",A.length,"each trades its own book"],["Open positions",openN,"all models"],
+    ["Closed trades",A.reduce((s,a)=>s+a.current.n,0),"current run"],
+    ["Total net (all models)",f1(tot)+" bps","current run"],["Best model",best&&best.current.n?best.name:"–",best&&best.current.n?f1(best.current.total)+" bps":""]]
+    .map(([k,v,s])=>`<div class="tile"><span>${k}</span><b style="${String(v).length>12?"font-size:15px":""}">${v}</b><span>${s}</span></div>`).join("");
+  const scoreTable=(get,extra)=>"<tr><th>Model</th>"+(extra?"<th>Runs</th>":"")+"<th>Trades</th><th>Non-overlap</th><th>Mean net bps</th><th>95% interval</th><th>t-stat</th><th>Win rate</th><th>Total bps</th><th>Worst day</th><th>Max DD</th><th>EMA/RSI base</th><th>Random base</th><th>Wait rate</th><th>JSON ok</th><th class='l'>Verdict</th></tr>"+
+    A.map(a=>{const r=get(a),g=r.agent,b=r.baselines,tot=extra?r.total:a.current.total;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td>${extra?`<td>${r.runs}</td>`:""}<td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("");
+  const all=$("scoremode").value==="all";
+  $("score").innerHTML=all?scoreTable(a=>a.overall,true):scoreTable(a=>a.report,false);
+  $("qw").textContent=(A[0]&&A[0].quiet.window)||10;
+  $("quiet").innerHTML="<tr><th>Model</th><th>Move now (bps)</th><th>Normal (RMS)</th><th>Threshold</th><th>Armed</th><th>Calls this hour</th><th>Calls today</th><th>Cooldown left</th><th>Open trades</th><th class='l'>Status</th></tr>"+
+    A.map(a=>{const q=a.quiet||{},m=q.move,thr=q.thr;let why="waiting for data";
+      if(q.mode==="legacy")why="legacy triggers (stretch / volatility / levels / session)";
+      else if(m!=null){if(q.calls_day>=q.max_per_day)why="daily call budget used";else if(q.calls_hour>=q.max_per_hour)why="hourly cap reached";
+        else if(Math.abs(m)>=thr&&!q.armed)why="move is big but waiting for it to fade first";else if(Math.abs(m)>=thr&&q.cooldown_left_min>0)why="move is big, cooldown "+q.cooldown_left_min.toFixed(0)+" min";
+        else if(Math.abs(m)>=thr)why="TRIGGER on this bar";else why="quiet: move "+f1(Math.abs(m))+" < "+f1(thr)+" bps"}
+      return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td class="${cl(m)}">${f1(m)}</td><td>${f1(q.sigma)}</td><td>${f1(thr)}</td><td>${q.armed?"yes":"no"}</td><td>${q.calls_hour??"–"} / ${q.max_per_hour}</td><td>${q.calls_day??"–"} / ${q.max_per_day}</td><td>${q.cooldown_left_min!=null?q.cooldown_left_min.toFixed(0)+" min":"–"}</td><td>${q.open??"–"}</td><td class="l">${why}</td></tr>`}).join("");
+  const w=$("tw").value;let rows=S.trades.filter(t=>w==="all"||t.agent===w).sort((a,b)=>(b.exit_ts||1e12)-(a.exit_ts||1e12)).slice(0,200);
+  $("trades").innerHTML="<tr><th>Model</th><th>ID</th><th>Side</th><th>Entry (UTC)</th><th>Exit (UTC)</th><th>Entry px</th><th>Target</th><th>Exit px</th><th>Gross bps</th><th>Net bps</th><th>Reason</th><th class='l'>Setup</th><th class='l'>Thesis</th></tr>"+
+    (rows.length?rows.map(t=>`<tr><td><i class="key" style="background:${color(t.agent)}"></i> ${esc(t.agent)}</td><td>${t.id}</td><td>${t.side}</td><td>${dt(t.entry_ts)}</td><td>${t.status==="open"?"open":dt(t.exit_ts)}</td><td>${px(t.entry)}</td><td>${px(t.target)}</td><td>${px(t.exit)}</td><td class="${cl(t.gross)}">${f1(t.gross)}</td><td class="${cl(t.net)}">${f1(t.net)}</td><td>${t.reason}</td><td class="l">${esc(t.setup)}</td><td class="l" title="${esc(t.thesis)}">${esc((t.thesis||"").slice(0,70))}</td></tr>`).join(""):"<tr><td>No trades yet.</td></tr>");
+  $("day").textContent=S.day||"";
+  $("calls").innerHTML="<tr><th>Model</th><th>Provider / model id</th><th>Calls</th><th>Budget/day</th><th>Failed</th><th>Long</th><th>Short</th><th>Close</th><th>Wait</th><th>Risk-gate rejected</th><th>Avg latency</th><th>Last called (UTC)</th><th class='l'>Last triggers</th><th class='l'>Last error</th></tr>"+
+    A.map(a=>{const c=a.calls;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${a.provider} · ${esc(a.model_id)}</td><td>${c.calls}</td><td>${S.max_triggers_per_day}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`}).join("");
+}
+function lastCalled(c){const t=c.last_called||c.last_bar;if(!t)return"–";const m=Math.max(0,Math.round((S.now-t)/60));
+  return new Date(t*1000).toISOString().slice(11,19)+(c.last_called?"":" (bar)")+" · "+(m<1?"just now":m<120?m+" min ago":Math.round(m/60)+" h ago")}
+function fillSelects(){const cur=[$("who").value,$("tw").value];
+  const opt=['<option value="all">All models</option>',...names().map(n=>`<option>${esc(n)}</option>`)].join("");
+  if($("who").dataset.n!==names().join()){$("who").innerHTML=opt;$("tw").innerHTML=opt;$("who").dataset.n=names().join();if(cur[0])$("who").value=cur[0];if(cur[1])$("tw").value=cur[1]}}
+function render(){
+  fillSelects();
+  $("legend").innerHTML=names().map(n=>`<button class="${hidden.has(n)?"off":""}" data-n="${esc(n)}"><i class="key" style="background:${color(n)}"></i>${esc(n)}</button>`).join("");
+  $("sym").textContent=S.symbol+" · run "+S.run;
+  $("symbols").innerHTML=(S.symbols||[]).map(s=>`<button class="${s.symbol===S.symbol?"":"off"}" data-s="${esc(s.symbol)}"><b>${esc(s.symbol)}</b> net <span class="${cl(s.total)}">${f1(s.total)}</span> bps · ${s.open} open · ${s.trades} trades</button>`).join("");
+  $("status").textContent="Updated "+new Date().toLocaleTimeString()+" · refreshes every 10 s · shadow/demo only, not financial advice";
+  candles();pnl();tables();
+}
+$("symbols").onclick=e=>{const b=e.target.closest("button");if(!b)return;SYM=b.dataset.s;poll()};
+$("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
+["win","who","pnlmode","tw","scoremode"].forEach(i=>$(i).onchange=()=>S&&render());
+async function poll(){try{const r=await fetch("/api/state?symbol="+encodeURIComponent(SYM||""));if(!r.ok)throw new Error(r.status);S=await r.json();if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
+poll();setInterval(poll,10000);addEventListener("resize",()=>S&&S.agents.length&&render());
+</script></body></html>

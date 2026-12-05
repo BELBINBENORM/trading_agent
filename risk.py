@@ -61,7 +61,7 @@ def in_news_window(ts, cfg=CFG):
 def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState, ts, cfg=CFG):
     """Returns (approved: bool, reason: str, decision_with_clamped_fields, stop_bps | None)."""
     state.roll(ts)
-    if decision.action in ("wait", "close"):
+    if decision.action in ("wait", "close", "update"):
         return True, "ok", decision, None
     if state.s["halted"]:
         return False, "daily_loss_limit", decision, None
@@ -84,6 +84,11 @@ def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState,
         return False, "invalidation_wrong_side", decision, None
     if side == "short" and decision.invalidation_price <= px:
         return False, "invalidation_wrong_side", decision, None
+    gain_bps = (decision.target_price / px - 1) * 1e4 * (1 if side == "long" else -1)
+    if gain_bps <= 0:
+        return False, "target_wrong_side", decision, None
+    if gain_bps < cfg.min_target_bps:
+        return False, "target_too_small", decision, None
     sb = stop_bps_from(decision, px, cfg)
     open_risk = sum(p["stop_bps"] for p in open_positions)
     budget = cfg.daily_loss_limit_bps + state.s["realised_bps"]

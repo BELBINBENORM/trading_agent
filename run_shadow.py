@@ -7,6 +7,8 @@
 Default = 5 agents (config.AGENTS), each with its own book/journal/risk state/magic number:
   python run_shadow.py --source mt5 --live --agents gpt-oss-120b,clairic
   python run_shadow.py --source synthetic --provider stub      # offline: 5 stub agents
+  python run_shadow.py --source mt5 --live --dashboard --execute-demo     # BTC + gold at the same time, 5 agents each
+  python run_shadow.py --source mt5 --live --symbols "GOLD24-7.i#"        # one symbol only
   python run_shadow.py --single                                # old single-agent mode (.env LLM_*)
 """
 import argparse
@@ -93,17 +95,20 @@ class ShadowRunner:
         for p in self.agent_book.open:   # live positions get fresh marks for the prompt
             if p["entry_px"] is not None:
                 sc.mark(p, ctx["price"], ts)
-        d, meta = decide(self.client, ctx, self.agent_book.open, self.journal.recent(20), names)
+        d, meta = decide(self.client, ctx, self.agent_book.open, self.journal.recent(20), names, symbol=self.cfg.symbol)
         self.meta.update({k: meta[k] for k in ("model_id", "prompt_version")})
         approved, reason, d2, sb = gate(d, ctx, self.agent_book.open, self.state, ts, self.cfg)
+        nxt = (ts + pd.Timedelta(minutes=d2.next_check_min)) if d2.next_check_min else None
         if approved and d2.action in ("long", "short"):
             self.pid += 1
-            pos = sc.new_position(f"P{self.pid}", d2.action, ctx["price"], sb, d2.horizon_min,
-                                  d2.thesis, names[0], ts, self.cfg)
+            pos = sc.new_position(f"P{self.pid}", d2.action, ctx["price"], sb, self.cfg.max_hold_min,
+                                  d2.thesis, names[0], ts, self.cfg, target_px=d2.target_price,
+                                  expected_min=d2.horizon_min, next_check_at=nxt)
             self.agent_book.open.append(pos)
             for k, vb in self.variant_books.items():     # shadow-only mirror with a wider stop
                 vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, ctx["price"], self.variant_stops[k],
-                                               d2.horizon_min, d2.thesis, names[0], ts, self.cfg))
+                                               self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
+                                               target_px=d2.target_price, expected_min=d2.horizon_min))
             if self.executor:
                 self.executor.open(pos["id"], d2.action, sb)
         elif approved and d2.action == "close":
@@ -116,13 +121,27 @@ class ShadowRunner:
                                 vp["close_requested"] = True
                     if self.executor:
                         self.executor.settle(p["id"], "agent_close")
-        for n in names:
-            if n.startswith("review_"):
-                for p in self.agent_book.open:
-                    if n == f"review_{p['id']}":
-                        p["reviewed"] = True
-        self.journal.log_decision({"ts": ts, "triggers": names, "action": d.action, "valid_json": d.valid_json,
-                                   "confidence": d.confidence, "thesis": d.thesis, "gate_approved": approved,
+        elif approved and d2.action == "update":
+            for p in self.agent_book.open:
+                if p["id"] == d2.position_id and p["entry_px"] is not None:
+                    sgn = 1 if p["side"] == "long" else -1
+                    px = ctx["price"]
+                    if d2.target_price > 0 and sgn * (d2.target_price / px - 1) * 1e4 >= self.cfg.min_target_bps:
+                        p["target_px"] = d2.target_price
+                    p["expected_min"] = p["age_min"] + d2.horizon_min
+                    ns = d2.invalidation_price
+                    # the stop may only TIGHTEN: closer to price than now, still on the losing side of price
+                    if ns > 0 and sgn * (ns - p["stop_px"]) > 0 and sgn * (px - ns) > 0:
+                        p["stop_px"] = ns
+                        p["stop_bps"] = abs(ns / p["entry_px"] - 1) * 1e4
+        for n in names:                                   # review calls: schedule the next look (or clear it)
+            for p in self.agent_book.open:
+                if n.endswith(f"_{p['id']}") and not n.startswith("move_"):
+                    p["reviewed"] = True
+                    p["next_check_at"] = nxt if (d2.next_check_min and d2.action in ("wait", "update")) else None
+        self.journal.log_decision({"ts": ts, "called_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "triggers": names, "action": d.action, "valid_json": d.valid_json,
+                                   "confidence": d.confidence, "thesis": d.thesis, "target_price": d.target_price,
+                                   "expected_minutes": d.horizon_min, "invalidation_price": d.invalidation_price, "gate_approved": approved,
                                    "gate_reason": reason, "parse_error": d.error, **meta,
                                    "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"]})
         self.decisions.append({"action": d.action, "valid_json": d.valid_json, "latency_s": meta["latency_s"],
@@ -160,7 +179,7 @@ class MultiShadowRunner:
             raise ValueError(f"unknown agent in {names}; known: {[a[0] for a in cfg.agents]}")
         self.agents = {}
         for idx, (name, prov, mid) in enumerate(roster):
-            c = replace(cfg, provider=provider or prov, model_id=model or (f"stub-{name}" if provider == "stub" else mid),
+            c = replace(cfg, agent_name=name, provider=provider or prov, model_id=model or (f"stub-{name}" if provider == "stub" else mid),
                         magic=cfg.magic + idx)
             ex = (executors or {}).get(name)
             self.agents[name] = ShadowRunner(c, self.base_id, executor=ex, agent_name=name)
@@ -196,12 +215,29 @@ def _n(x):
     return "n/a" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{x:.2f}"
 
 
-def load(args):
+def load(args, cfg=CFG):
     if args.source == "synthetic":
         return mt5_feed.synthetic(days=args.days, seed=args.seed)
     if args.source == "csv":
         return mt5_feed.from_csv(args.csv)
-    return mt5_feed.from_mt5(WARMUP + 200)
+    return mt5_feed.from_mt5(WARMUP + 200, symbol=cfg.symbol)
+
+
+def symbol_cfg(base, symbol, settings):
+    """config for one symbol: own log/report folders, own block of magic numbers (5 agents = 5 consecutive)."""
+    import re, zlib
+    c = base
+    if symbol != CFG.symbol:                       # BTC keeps the old folders so earlier history still shows
+        safe = re.sub(r"[^A-Za-z0-9]+", "_", symbol).strip("_")
+        c = replace(c, log_dir=os.path.join(base.log_dir, safe), report_dir=os.path.join(base.report_dir, safe),
+                    magic=base.magic + 5 * (1 + zlib.crc32(symbol.encode()) % 1000))
+    cost, stretch = settings.get(symbol, (None, None))
+    c = replace(c, symbol=symbol)
+    if cost:
+        c = replace(c, round_trip_cost_bps=cost, spread_bps_default=max(0.1, cost - c.slippage_bps))
+    if stretch:
+        c = replace(c, stretch_bps=stretch)
+    return c
 
 
 def main():
@@ -212,72 +248,125 @@ def main():
     ap.add_argument("--live", action="store_true", help="poll MT5 for new closed bars until Ctrl-C")
     ap.add_argument("--provider"); ap.add_argument("--model")
     ap.add_argument("--agents", help="comma-separated agent names (default: all 5 in config.AGENTS)")
+    ap.add_argument("--symbols", help='comma-separated MT5 symbols traded at the same time (default: config.symbols = BTC + gold)')
+    ap.add_argument("--symbol", help="one symbol only (same as --symbols with one name)")
+    ap.add_argument("--cost-bps", type=float, help="round-trip cost override (only when one symbol is traded)")
+    ap.add_argument("--stretch-bps", type=float, help="EMA100 stretch trigger override (only when one symbol is traded)")
+    ap.add_argument("--dashboard", action="store_true", help="serve the live HTML dashboard (symbols, trades, candles, P&L, calls, scores)")
+    ap.add_argument("--port", type=int, default=8070)
     ap.add_argument("--single", action="store_true",
-                    help="old behaviour: ONE agent from LLM_PROVIDER / LLM_MODEL in .env")
+                    help="old behaviour: ONE agent from LLM_PROVIDER / LLM_MODEL in .env (first symbol only)")
     ap.add_argument("--hedge", action="store_true", help="allow long and short open at the same time")
     ap.add_argument("--execute-demo", action="store_true",
                     help="also send real orders to the MT5 DEMO account (needs --live --source mt5)")
     a = ap.parse_args()
     if a.execute_demo and not (a.live and a.source == "mt5"):
         ap.error("--execute-demo needs --live --source mt5")
-    cfg = CFG
-    if a.hedge: cfg = replace(cfg, hedge_enabled=True)
-    if a.provider: cfg = replace(cfg, provider=a.provider)
-    if a.model: cfg = replace(cfg, model_id=a.model)
+    base = CFG
+    if a.hedge: base = replace(base, hedge_enabled=True)
+    if a.provider: base = replace(base, provider=a.provider)
+    if a.model: base = replace(base, model_id=a.model)
+    settings = {s[0]: (s[1], s[2]) for s in base.symbols}
+    if a.symbols:
+        symbols = [x.strip() for x in a.symbols.split(",") if x.strip()]
+    elif a.symbol:
+        symbols = [a.symbol]
+    else:
+        symbols = [s[0] for s in base.symbols]
+    if a.source != "mt5" or a.single:          # synthetic/csv replay and the old single mode: first symbol only
+        symbols = symbols[:1]
+    if len(symbols) == 1 and (a.cost_bps or a.stretch_bps):
+        c0, s0 = settings.get(symbols[0], (None, None))
+        settings[symbols[0]] = (a.cost_bps or c0, a.stretch_bps or s0)
     rid = time.strftime("%Y%m%d_%H%M%S")
     names = [x.strip() for x in a.agents.split(",")] if a.agents else None
-    executors = {}
-    if a.single:
-        executor = None
-        if a.execute_demo:
-            from executor import DemoExecutor
-            executor = DemoExecutor(cfg, rid)
-            executors = {"single": executor}
-        r = ShadowRunner(cfg, run_id=rid, executor=executor)
-    else:
-        if a.execute_demo:      # one executor per agent, each with its own magic number (own orders only)
-            from executor import DemoExecutor
-            roster = [x for x in cfg.agents if not names or x[0] in names]
-            for idx, (name, _, _) in enumerate(roster):
-                executors[name] = DemoExecutor(replace(cfg, magic=cfg.magic + idx), f"{rid}_{name}")
-        r = MultiShadowRunner(cfg, rid, names=names, provider=a.provider, model=a.model, executors=executors)
-    print(f"agents={'single' if a.single else list(r.agents)} | hedge={'ON' if cfg.hedge_enabled else 'off'} | "
-          f"demo orders={'ON' if executors else 'off (shadow only)'}")
-    df = load(a)
+    markets = {}                                # symbol -> dict(cfg, r, df, last, executors)
+    for k, sym in enumerate(symbols):
+        cfg = symbol_cfg(base, sym, settings)
+        executors = {}
+        if a.single:
+            ex = None
+            if a.execute_demo:
+                from executor import DemoExecutor
+                ex = DemoExecutor(cfg, rid); executors = {"single": ex}
+            r = ShadowRunner(cfg, run_id=rid, executor=ex)
+        else:
+            if a.execute_demo:                  # one executor per agent AND symbol, each with its own magic number
+                from executor import DemoExecutor
+                roster = [x for x in cfg.agents if not names or x[0] in names]
+                for idx, (name, _, _) in enumerate(roster):
+                    executors[name] = DemoExecutor(replace(cfg, magic=cfg.magic + idx), f"{rid}_{name}")
+            r = MultiShadowRunner(cfg, rid, names=names, provider=a.provider, model=a.model, executors=executors)
+        df = load(a, cfg)
+        markets[sym] = dict(cfg=cfg, r=r, df=df, last=df.index[-1], executors=executors)
+        print(f"[{sym}] agents={'single' if a.single else list(r.agents)} | cost {cfg.round_trip_cost_bps} bps | "
+              f"stretch {cfg.stretch_bps} bps | hedge={'ON' if cfg.hedge_enabled else 'off'} | "
+              f"demo orders={'ON' if executors else 'off (shadow only)'}")
+    hub = None
+    if a.dashboard:
+        from dashboard import Hub
+        hub = Hub()
+        for sym, m in markets.items():
+            hub.add(sym, m["r"].agents if not a.single else {"single": m["r"]}, m["cfg"], rid)
+            hub.update(sym, m["df"])
+        hub.start(a.port)
     if a.live:
-        last = df.index[-1]          # skip history: only act on bars that close from now on
-        print(f"live from {last}; Ctrl-C to stop and write the report")
+        print(f"live on {list(markets)}; Ctrl-C to stop and write the reports")
         last_report = time.time()
         try:
             while True:
                 time.sleep(20)
-                try:
-                    df = mt5_feed.from_mt5(WARMUP + 200)
-                except Exception as e:
-                    print("feed error, retrying:", e)
-                    continue
-                for i in range(len(df)):
-                    if df.index[i] > last:
-                        r.step(df, i)
-                        last = df.index[i]
+                for sym, m in markets.items():
+                    try:
+                        df = mt5_feed.from_mt5(WARMUP + 200, symbol=sym)
+                    except Exception as e:
+                        print(f"[{sym}] feed error, retrying:", e)
+                        continue
+                    for i in range(len(df)):
+                        if df.index[i] > m["last"]:
+                            try:
+                                m["r"].step(df, i)
+                            except Exception as e:      # one symbol failing never stops the other
+                                print(f"[{sym}] step error: {type(e).__name__}: {e}")
+                            m["last"] = df.index[i]
+                    m["df"] = df
+                    if hub:
+                        hub.update(sym, df)
                 if time.time() - last_report > 3600:
-                    r.finish(); last_report = time.time()
+                    for m in markets.values(): m["r"].finish()
+                    last_report = time.time()
         except KeyboardInterrupt:
             pass
         finally:
-            for ex in executors.values():
-                ex.close_all("shutdown")
-                print(ex.summary())
+            for sym, m in markets.items():
+                for ex in m["executors"].values():
+                    ex.close_all("shutdown")
+                    print(f"[{sym}]", ex.summary())
     else:
-        for i in range(min(WARMUP, len(df) - 1), len(df)): r.step(df, i)
-    if a.single:
-        rep, (jp, mp) = r.finish()
-        print(open(mp).read()); print(f"\nwritten: {jp}, {mp}")
-    else:
-        reps, lp = r.finish()
-        print(open(lp, encoding="utf-8").read())
-        for name, (rep, (jp, mp)) in reps.items():
-            print(f"[{name}] {mp}")
+        for sym, m in markets.items():
+            df, r = m["df"], m["r"]
+            for i in range(min(WARMUP, len(df) - 1), len(df)):
+                r.step(df, i)
+                if hub and i % 50 == 0:
+                    hub.update(sym, df.iloc[:i + 1])
+            if hub:
+                hub.update(sym, df)
+    for sym, m in markets.items():
+        r = m["r"]
+        if a.single:
+            rep, (jp, mp) = r.finish()
+            print(f"[{sym}]"); print(open(mp).read()); print(f"\nwritten: {jp}, {mp}")
+        else:
+            reps, lp = r.finish()
+            print(f"[{sym}]"); print(open(lp, encoding="utf-8").read())
+            for name, (rep, (jp, mp)) in reps.items():
+                print(f"[{sym}/{name}] {mp}")
+    if hub:
+        print("Replay finished. Dashboard stays up; Ctrl-C to exit.")
+        try:
+            while True: time.sleep(3600)
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

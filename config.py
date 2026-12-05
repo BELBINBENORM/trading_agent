@@ -4,7 +4,38 @@ from dataclasses import dataclass, field
 from dotenv import load_dotenv
 load_dotenv()
 
-PROMPT_VERSION = "p1.0"
+PROMPT_VERSION = "p2.0"
+
+
+def _load_agents_from_env():
+    """AGENT1_..AGENT9_ in .env define the agents (any provider/model, change any time).
+    Returns (agents tuple of (name, provider, model_id), options dict by agent name).
+    No AGENTn_PROVIDER set -> the built-in default roster of 5."""
+    import json as _json
+    import re as _re
+    agents, opts = [], {}
+    for n in range(1, 10):
+        g = lambda k, d="": os.getenv(f"AGENT{n}_{k}", d).strip()
+        prov, model = g("PROVIDER").lower(), g("MODEL")
+        if not prov or g("ENABLED", "1").lower() in ("0", "false", "no", "off"):
+            continue
+        name = g("NAME") or _re.sub(r"[^A-Za-z0-9._-]+", "-", model.split("/")[-1] or prov).strip("-")
+        o = {"api_key": g("API_KEY"), "base_url": g("BASE_URL"), "account_id": g("ACCOUNT_ID")}
+        if g("MIN_GAP_S"):
+            o["min_gap_s"] = float(g("MIN_GAP_S"))
+        if g("EXTRA_JSON"):
+            o["extra"] = _json.loads(g("EXTRA_JSON"))
+        agents.append((name, prov, model))
+        opts[name] = {k: v for k, v in o.items() if v not in ("", None)}
+    if not agents:
+        agents = [("gpt-oss-120b", "groq", "openai/gpt-oss-120b"), ("qwen3.8-27b", "groq", "qwen/qwen3.8-27b"),
+                  ("glm-4.7-flash", "cloudflare", "@cf/zai-org/glm-4.7-flash"),
+                  ("clairic", "clairic", "@cf/cloudflare/clairic"),
+                  ("gemini-decision-1", "gemini", "gemini-decision-1")]
+    return tuple(agents), opts
+
+
+_AGENTS, AGENT_OPTS = _load_agents_from_env()
 
 
 @dataclass(frozen=True)
@@ -20,15 +51,14 @@ class Config:
     llm_max_retries: int = 1               # failed requests count against free limits
     openrouter_rpm: int = 20
 
+    # --- symbols traded at the same time in ONE process: (symbol, round-trip cost bps, EMA100 stretch trigger bps)
+    # BTC values are the measured ones. The GOLD numbers are PLACEHOLDERS: set gold's real spread and a trigger
+    # that fits its (lower) volatility before trusting any result.
+    symbols: tuple = (("BTCUSD#", 2.9, 20.0), ("GOLD24-7.i#", 3.0, 8.0))
     # --- multi-agent: each agent = one model, its own book, journal, daily-loss file, magic number ---
     # (name, provider, model_id). providers: groq | cloudflare (chat), clairic | gemini (forecast models)
-    agents: tuple = (
-        ("gpt-oss-120b",      "groq",       "openai/gpt-oss-120b"),
-        ("qwen3.8-27b",       "groq",       "qwen/qwen3.8-27b"),
-        ("glm-4.7-flash",     "cloudflare", "@cf/zai-org/glm-4.7-flash"),
-        ("clairic",           "clairic",    "@cf/cloudflare/clairic"),
-        ("gemini-decision-1", "gemini",     "gemini-decision-1"),
-    )
+    agents: tuple = _AGENTS               # from AGENT1_.. in .env (see .env.example), else the 5 defaults
+    agent_name: str = ""                   # set per agent at runtime; selects its AGENTn_ options
     # forecast models (clairic, gemini) are turned into long/short/wait by CODE with these thresholds
     fc_min_prob: float = 0.58              # p_up (long) or p_down (short) at least this
     fc_min_move_bps: float = 6.0           # expected 60-min move at least ~2x the 2.9 bps cost
@@ -53,10 +83,24 @@ class Config:
     vol_squeeze_pctile: float = 10.0
     level_touch_bps: float = 5.0
     session_opens_utc: tuple = ("00:00", "07:00", "13:30")  # Asia, London, NY (approx)
-    trigger_cooldown_min: int = 15         # min gap between agent calls
-    max_triggers_per_day: int = 40         # call budget
+    trigger_cooldown_min: int = 10         # min gap between ENTRY calls (reviews of open trades ignore it)
+    max_triggers_per_day: int = 120        # call budget per model and symbol (UTC day)
+    # --- move-based triggers (trigger_mode="move"; "legacy" = the old stretch/vol/level/session events) ---
+    trigger_mode: str = "move"
+    move_window_min: int = 10              # code measures the move over the last N minutes
+    move_lookback_min: int = 1440          # "normal move" = RMS of N-minute moves over this many minutes
+    move_mult: float = 1.5                 # fire when |move| >= move_mult x normal move ...
+    move_min_bps: float = 6.0              # ... and |move| >= this (about 2x the round-trip cost)
+    move_rearm_frac: float = 0.6           # after firing, wait until |move| falls below 0.6 x threshold
+    max_calls_per_hour: int = 8            # entry-call cap per hour so the daily budget is not spent early
+    review_adverse_frac: float = 0.5       # re-ask the model when the trade is this share of the way to its stop
+    review_max_per_position: int = 3       # at most N re-asks per open trade
+    review_gap_min: int = 5                # min minutes between re-asks of the same trade
+    review_reserve_calls: int = 20         # extra daily calls that only reviews of open trades may use
+    heartbeat_min: int = 0                 # >0: also call when nothing has fired for N minutes (0 = off)
 
     # --- risk gate ---
+    min_target_bps: float = 6.0            # target must be at least this far from price (about 2x the cost)
     min_stop_bps: float = 20.0
     max_stop_bps: float = 60.0
     max_open_positions: int = 3
