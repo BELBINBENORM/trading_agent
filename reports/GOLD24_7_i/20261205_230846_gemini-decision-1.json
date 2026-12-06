@@ -1,0 +1,107 @@
+{
+  "run_id": "20261205_230846_gemini-decision-1",
+  "model_id": "gemini-decision-1",
+  "prompt_version": "p2.0",
+  "decisions": 1,
+  "wait_rate": 1.0,
+  "json_validity": 1.0,
+  "mean_latency_s": 1.875,
+  "p95_latency_s": 1.875,
+  "risk_rejections": {},
+  "agent": {
+    "n_trades_all": 0,
+    "n_trades_nonoverlap": 0,
+    "mean_net_bps": NaN,
+    "ci95_lo": NaN,
+    "ci95_hi": NaN,
+    "t_stat": NaN,
+    "win_rate": NaN,
+    "worst_day_bps": 0.0,
+    "max_drawdown_bps": 0.0
+  },
+  "baselines": {
+    "always_wait": {
+      "n_trades_all": 0,
+      "n_trades_nonoverlap": 0,
+      "mean_net_bps": 0.0
+    },
+    "ema_rsi": {
+      "n_trades_all": 0,
+      "n_trades_nonoverlap": 0,
+      "mean_net_bps": NaN,
+      "ci95_lo": NaN,
+      "ci95_hi": NaN,
+      "t_stat": NaN,
+      "win_rate": NaN,
+      "worst_day_bps": 0.0,
+      "max_drawdown_bps": 0.0
+    },
+    "random": {
+      "n_trades_all": 0,
+      "n_trades_nonoverlap": 0,
+      "mean_net_bps": NaN,
+      "ci95_lo": NaN,
+      "ci95_hi": NaN,
+      "t_stat": NaN,
+      "win_rate": NaN,
+      "worst_day_bps": 0.0,
+      "max_drawdown_bps": 0.0
+    },
+    "follow_move": {
+      "n_trades_all": 0,
+      "n_trades_nonoverlap": 0,
+      "mean_net_bps": NaN,
+      "ci95_lo": NaN,
+      "ci95_hi": NaN,
+      "t_stat": NaN,
+      "win_rate": NaN,
+      "worst_day_bps": 0.0,
+      "max_drawdown_bps": 0.0
+    },
+    "fade_move": {
+      "n_trades_all": 0,
+      "n_trades_nonoverlap": 0,
+      "mean_net_bps": NaN,
+      "ci95_lo": NaN,
+      "ci95_hi": NaN,
+      "t_stat": NaN,
+      "win_rate": NaN,
+      "worst_day_bps": 0.0,
+      "max_drawdown_bps": 0.0
+    }
+  },
+  "beats_baseline_point_est": {
+    "always_wait": false,
+    "ema_rsi": false,
+    "random": false,
+    "follow_move": false,
+    "fade_move": false
+  },
+  "ci_excludes_zero": false,
+  "round_trip_cost_bps": 3.0,
+  "agent_stop_variants": {
+    "agent_stop40": {
+      "n_trades_all": 0,
+      "n_trades_nonoverlap": 0,
+      "mean_net_bps": NaN,
+      "ci95_lo": NaN,
+      "ci95_hi": NaN,
+      "t_stat": NaN,
+      "win_rate": NaN,
+      "worst_day_bps": 0.0,
+      "max_drawdown_bps": 0.0
+    },
+    "agent_stop60": {
+      "n_trades_all": 0,
+      "n_trades_nonoverlap": 0,
+      "mean_net_bps": NaN,
+      "ci95_lo": NaN,
+      "ci95_hi": NaN,
+      "t_stat": NaN,
+      "win_rate": NaN,
+      "worst_day_bps": 0.0,
+      "max_drawdown_bps": 0.0
+    }
+  },
+  "verdict": "INSUFFICIENT DATA (0 non-overlapping trades). Pipeline check only; not evidence."
+}

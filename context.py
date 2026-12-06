@@ -67,6 +67,46 @@ def key_levels(df, ts):
     return lv
 
 
+def candle_block(w: pd.DataFrame, px: float):
+    """Last 10 one-minute and last 12 five-minute candles as [open, high, low, close] in bps relative to the
+    current price (same scale for any symbol), plus a short code-written guide of what the last candles say."""
+    def bps(v):
+        return round((float(v) / px - 1) * 1e4, 1)
+
+    m1 = w.iloc[-10:]
+    c1 = [[bps(r.open), bps(r.high), bps(r.low), bps(r.close)] for r in m1.itertuples()]
+    m5 = w.iloc[-65:].resample("5min").agg({"open": "first", "high": "max", "low": "min", "close": "last"}).dropna().iloc[-12:]
+    c5 = [[bps(r.open), bps(r.high), bps(r.low), bps(r.close)] for r in m5.itertuples()]
+    guide = []
+    last3 = m1.iloc[-3:]
+    ups = int((last3["close"] >= last3["open"]).sum())
+    net3 = (float(last3["close"].iloc[-1]) / float(last3["open"].iloc[0]) - 1) * 1e4
+    guide.append(f"last 3 one-minute candles: {'all green' if ups == 3 else 'all red' if ups == 0 else 'mixed'}, net {net3:+.1f} bps")
+    lc = m1.iloc[-1]
+    rng, body = float(lc.high - lc.low), abs(float(lc.close - lc.open))
+    if rng > 0:
+        up_w, lo_w = float(lc.high - max(lc.open, lc.close)), float(min(lc.open, lc.close) - lc.low)
+        if up_w > 2 * body and up_w > 0.5 * rng:
+            guide.append("last candle: long upper wick (buyers rejected near the high)")
+        elif lo_w > 2 * body and lo_w > 0.5 * rng:
+            guide.append("last candle: long lower wick (sellers rejected near the low)")
+        elif body > 0.7 * rng:
+            guide.append(f"last candle: strong {'green' if lc.close >= lc.open else 'red'} body")
+    hi, lo = float(m1.high.max()), float(m1.low.min())
+    pos = (float(lc.close) - lo) / (hi - lo) if hi > lo else 0.5
+    guide.append(f"last 10 minutes: range {(hi / lo - 1) * 1e4:.1f} bps, close in the {'top' if pos > 0.75 else 'bottom' if pos < 0.25 else 'middle'} of the range")
+    run = 0
+    for o, cl in zip(m5["open"].to_numpy()[::-1], m5["close"].to_numpy()[::-1]):
+        d = 1 if cl >= o else -1
+        if run == 0 or d == (1 if run > 0 else -1):
+            run += d
+        else:
+            break
+    if abs(run) >= 3:
+        guide.append(f"{abs(run)} five-minute candles in a row {'up' if run > 0 else 'down'}")
+    return c1, c5, guide
+
+
 def build_context(df: pd.DataFrame, i: int, open_positions=None, cfg=CFG) -> dict:
     """Facts as of the close of bar i (uses bars <= i only: no lookahead)."""
     w = df.iloc[max(0, i - 1500): i + 1]
@@ -80,6 +120,7 @@ def build_context(df: pd.DataFrame, i: int, open_positions=None, cfg=CFG) -> dic
     lv = key_levels(w, ts)
     levels_bps = {k: round((px / v - 1) * 1e4, 1) for k, v in lv.items()}
     open_positions = open_positions or []
+    c1, c5, guide = candle_block(w, px)
     return {
         "time_utc": ts.isoformat(),
         "session": session_label(ts),
@@ -94,6 +135,7 @@ def build_context(df: pd.DataFrame, i: int, open_positions=None, cfg=CFG) -> dic
         "timeframes": {"5m": _tf_summary(w, "5min"), "15m": _tf_summary(w, "15min"),
                        "1h": _tf_summary(w, "1h"), "4h": _tf_summary(w, "4h")},
         "has_open_positions_full": len(open_positions) >= cfg.max_open_positions,
+        "c1m": c1, "c5m": c5, "guide": guide,
     }
 
 

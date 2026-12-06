@@ -72,6 +72,92 @@ class ShadowRunner:
         self.rng = np.random.default_rng(cfg.shadow_seed)
         self.decisions, self.pid, self.meta = [], 0, {"model_id": cfg.model_id, "prompt_version": PROMPT_VERSION}
 
+    # ------------------------------------------------------------------ helpers for step()
+    def _path(self, df, i, p):
+        """price path since entry in bps for the prompt: signed so that positive = in profit"""
+        try:
+            seg = df["close"].iloc[: i + 1].loc[p["opened_at"]:]
+            sgn = 1 if p["side"] == "long" else -1
+            rel = ((seg / p["entry_px"] - 1) * 1e4 * sgn).round(1).tolist()
+            idx = np.linspace(0, len(rel) - 1, min(len(rel), 10)).astype(int)
+            p["_path"] = {"samples_oldest_first": [rel[k] for k in idx], "best_bps": max(rel), "worst_bps": min(rel),
+                          "minutes": len(rel)}
+        except Exception:
+            p["_path"] = None
+
+    def _limits(self, ctx):
+        s = self.state.s
+        return {"open_positions": len(self.agent_book.open), "max_open_positions": self.cfg.max_open_positions,
+                "daily_loss_left_bps": round(self.cfg.daily_loss_limit_bps + s["realised_bps"], 1),
+                "trading_halted": s["halted"], "cooldown_until": s["cooldown_until"],
+                "spread_bps": ctx["spread_bps"], "max_spread_bps": self.cfg.max_spread_bps}
+
+    def _log_review(self, p, ts, action, why):
+        p.setdefault("reviews", []).append({"at": str(ts)[5:16], "model": self.cfg.model_id, "action": action,
+                                            "why": (why or "")[:160]})
+
+    def _apply(self, d2, sb, approved, ctx, ts, names):
+        """carry out ONE approved decision of the model's answer"""
+        px = ctx["price"]
+        nxt = (ts + pd.Timedelta(minutes=d2.next_check_min)) if d2.next_check_min else None
+        if approved and d2.action in ("long", "short"):
+            self.pid += 1
+            pos = sc.new_position(f"P{self.pid}", d2.action, px, sb, self.cfg.max_hold_min, d2.thesis, names[0], ts,
+                                  self.cfg, target_px=d2.target_price, expected_min=d2.horizon_min, next_check_at=nxt)
+            pos["reviews"] = []
+            self.agent_book.open.append(pos)
+            for k, vb in self.variant_books.items():     # shadow-only mirror with a wider stop
+                vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, px, self.variant_stops[k],
+                                               self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
+                                               target_px=d2.target_price, expected_min=d2.horizon_min))
+            if self.executor:
+                self.executor.open(pos["id"], d2.action, sb)
+            return
+        if not approved or d2.action not in ("close", "update", "hold"):
+            return
+        for p in self.agent_book.open:
+            if p["id"] != d2.position_id:
+                continue
+            self._log_review(p, ts, d2.action, d2.thesis)
+            p["reviewed"] = True
+            p["next_check_at"] = nxt if (d2.next_check_min and d2.action in ("hold", "update")) else None
+            if d2.action == "close":
+                p["close_requested"] = True
+                for k, vb in self.variant_books.items():
+                    for vp in vb.open:
+                        if vp["id"] == f"{p['id']}_{k}":
+                            vp["close_requested"] = True
+                if self.executor:
+                    self.executor.settle(p["id"], "agent_close")
+            elif d2.action == "update" and p["entry_px"] is not None:
+                sgn = 1 if p["side"] == "long" else -1
+                if d2.target_price > 0 and sgn * (d2.target_price / px - 1) * 1e4 >= self.cfg.min_target_bps:
+                    p["target_px"] = d2.target_price
+                p["expected_min"] = p["age_min"] + d2.horizon_min
+                ns = d2.invalidation_price
+                # the stop may only TIGHTEN: closer to price than now, still on the losing side of price
+                if ns > 0 and sgn * (ns - p["stop_px"]) > 0 and sgn * (px - ns) > 0:
+                    p["stop_px"] = ns
+                    p["stop_bps"] = abs(ns / p["entry_px"] - 1) * 1e4
+
+    def _store_wake(self, plan, ts, px):
+        """the model's own wake-up conditions replace the old ones (only if its answer was valid)"""
+        if not plan.valid_json:
+            return
+        exp = ts + pd.Timedelta(minutes=self.cfg.wake_expire_min)
+        new = []
+        for w in plan.wake:
+            if (w["type"] == "price_above" and w["value"] <= px) or (w["type"] == "price_below" and w["value"] >= px):
+                continue                                   # already true: would wake the model again at once
+            c = dict(w, expires=exp)
+            if w["type"] == "after_minutes":
+                c["at"] = ts + pd.Timedelta(minutes=w["value"])
+            new.append(c)
+        if plan.next_check_min and not any(w["type"] == "after_minutes" for w in new):
+            new.append({"type": "after_minutes", "value": plan.next_check_min, "why": "next check you asked for",
+                        "at": ts + pd.Timedelta(minutes=plan.next_check_min), "expires": exp})
+        self.trig.wake[:] = new
+
     def step(self, df, i):
         """Process closed bar i: settle positions on it, then maybe wake the agent."""
         ts, bar = df.index[i], df.iloc[i]
@@ -92,60 +178,42 @@ class ShadowRunner:
         names = self.trig.check(df, i, ctx, self.agent_book.open)
         if not names:
             return
-        for p in self.agent_book.open:   # live positions get fresh marks for the prompt
+        for p in self.agent_book.open:   # live positions get fresh marks and a price path for the prompt
             if p["entry_px"] is not None:
                 sc.mark(p, ctx["price"], ts)
-        d, meta = decide(self.client, ctx, self.agent_book.open, self.journal.recent(20), names, symbol=self.cfg.symbol)
+                self._path(df, i, p)
+        plan, meta = decide(self.client, ctx, self.agent_book.open, names, symbol=self.cfg.symbol,
+                            wake=self.trig.wake, limits=self._limits(ctx))
         self.meta.update({k: meta[k] for k in ("model_id", "prompt_version")})
-        approved, reason, d2, sb = gate(d, ctx, self.agent_book.open, self.state, ts, self.cfg)
-        nxt = (ts + pd.Timedelta(minutes=d2.next_check_min)) if d2.next_check_min else None
-        if approved and d2.action in ("long", "short"):
-            self.pid += 1
-            pos = sc.new_position(f"P{self.pid}", d2.action, ctx["price"], sb, self.cfg.max_hold_min,
-                                  d2.thesis, names[0], ts, self.cfg, target_px=d2.target_price,
-                                  expected_min=d2.horizon_min, next_check_at=nxt)
-            self.agent_book.open.append(pos)
-            for k, vb in self.variant_books.items():     # shadow-only mirror with a wider stop
-                vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, ctx["price"], self.variant_stops[k],
-                                               self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
-                                               target_px=d2.target_price, expected_min=d2.horizon_min))
-            if self.executor:
-                self.executor.open(pos["id"], d2.action, sb)
-        elif approved and d2.action == "close":
+        results = []
+        for d in plan.decisions:
+            approved, reason, d2, sb = gate(d, ctx, self.agent_book.open, self.state, ts, self.cfg)
+            self._apply(d2, sb, approved, ctx, ts, names)
+            results.append((d2, approved, reason))
+        decided = {d2.position_id for d2, _, _ in results if d2.position_id}
+        for n in names:                                   # review calls where the model said nothing about the trade
             for p in self.agent_book.open:
-                if p["id"] == d2.position_id:
-                    p["close_requested"] = True
-                    for k, vb in self.variant_books.items():
-                        for vp in vb.open:
-                            if vp["id"] == f"{p['id']}_{k}":
-                                vp["close_requested"] = True
-                    if self.executor:
-                        self.executor.settle(p["id"], "agent_close")
-        elif approved and d2.action == "update":
-            for p in self.agent_book.open:
-                if p["id"] == d2.position_id and p["entry_px"] is not None:
-                    sgn = 1 if p["side"] == "long" else -1
-                    px = ctx["price"]
-                    if d2.target_price > 0 and sgn * (d2.target_price / px - 1) * 1e4 >= self.cfg.min_target_bps:
-                        p["target_px"] = d2.target_price
-                    p["expected_min"] = p["age_min"] + d2.horizon_min
-                    ns = d2.invalidation_price
-                    # the stop may only TIGHTEN: closer to price than now, still on the losing side of price
-                    if ns > 0 and sgn * (ns - p["stop_px"]) > 0 and sgn * (px - ns) > 0:
-                        p["stop_px"] = ns
-                        p["stop_bps"] = abs(ns / p["entry_px"] - 1) * 1e4
-        for n in names:                                   # review calls: schedule the next look (or clear it)
-            for p in self.agent_book.open:
-                if n.endswith(f"_{p['id']}") and not n.startswith("move_"):
+                if n.endswith(f"_{p['id']}") and not n.startswith("move_") and p["id"] not in decided:
+                    self._log_review(p, ts, "hold", "(no comment)")
                     p["reviewed"] = True
-                    p["next_check_at"] = nxt if (d2.next_check_min and d2.action in ("wait", "update")) else None
-        self.journal.log_decision({"ts": ts, "called_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "triggers": names, "action": d.action, "valid_json": d.valid_json,
-                                   "confidence": d.confidence, "thesis": d.thesis, "target_price": d.target_price,
-                                   "expected_minutes": d.horizon_min, "invalidation_price": d.invalidation_price, "gate_approved": approved,
-                                   "gate_reason": reason, "parse_error": d.error, **meta,
+                    p["next_check_at"] = None
+        self._store_wake(plan, ts, ctx["price"])
+        prim = plan.primary()
+        pr = next(((d2, ok, why) for d2, ok, why in results if d2.action == prim.action), (prim, True, None))
+        act = "wait" if prim.action == "hold" else prim.action
+        self.journal.log_decision({"ts": ts, "called_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+                                   "triggers": names, "action": act, "valid_json": plan.valid_json,
+                                   "confidence": prim.confidence, "thesis": prim.thesis, "target_price": prim.target_price,
+                                   "expected_minutes": prim.horizon_min, "invalidation_price": prim.invalidation_price,
+                                   "gate_approved": pr[1], "gate_reason": pr[2], "parse_error": plan.error,
+                                   "decisions": [{"action": d2.action, "position_id": d2.position_id, "approved": ok,
+                                                  "gate": why} for d2, ok, why in results],
+                                   "wake_when": [{k: str(v) if k in ("expires", "at") else v for k, v in w.items()}
+                                                 for w in self.trig.wake],
+                                   "next_check_min": plan.next_check_min, **meta,
                                    "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"]})
-        self.decisions.append({"action": d.action, "valid_json": d.valid_json, "latency_s": meta["latency_s"],
-                               "gate_reason": reason if d.action in ("long", "short") else None})
+        self.decisions.append({"action": act, "valid_json": plan.valid_json, "latency_s": meta["latency_s"],
+                               "gate_reason": pr[2] if act in ("long", "short") else None})
         # 3) baselines on the same trigger event
         for k, fn in bl.BASELINES.items():
             side = fn(ctx, self.rng)
@@ -248,7 +316,7 @@ def main():
     ap.add_argument("--live", action="store_true", help="poll MT5 for new closed bars until Ctrl-C")
     ap.add_argument("--provider"); ap.add_argument("--model")
     ap.add_argument("--agents", help="comma-separated agent names (default: all 5 in config.AGENTS)")
-    ap.add_argument("--symbols", help='comma-separated MT5 symbols traded at the same time (default: config.symbols = BTC + gold)')
+    ap.add_argument("--symbols", help='comma-separated MT5 symbols traded at the same time (default: BTCUSD# only; gold: --symbols "BTCUSD#,GOLD24-7.i#")')
     ap.add_argument("--symbol", help="one symbol only (same as --symbols with one name)")
     ap.add_argument("--cost-bps", type=float, help="round-trip cost override (only when one symbol is traded)")
     ap.add_argument("--stretch-bps", type=float, help="EMA100 stretch trigger override (only when one symbol is traded)")
@@ -272,7 +340,7 @@ def main():
     elif a.symbol:
         symbols = [a.symbol]
     else:
-        symbols = [s[0] for s in base.symbols]
+        symbols = list(base.default_symbols)
     if a.source != "mt5" or a.single:          # synthetic/csv replay and the old single mode: first symbol only
         symbols = symbols[:1]
     if len(symbols) == 1 and (a.cost_bps or a.stretch_bps):

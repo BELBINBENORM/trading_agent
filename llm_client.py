@@ -41,25 +41,22 @@ class StubClient(LLMClient):
         t0 = time.time()
         try:
             facts = json.loads(user.split("FACTS_JSON:")[1].split("\nOPEN_POSITIONS")[0])
-            dev = facts["stretch_bps_ema100"]
+            opens = json.loads(user.split("OPEN_POSITIONS:")[1].split("\nWAKE_CONDITIONS_YOU_SET")[0])
+            px, dev = facts["price"], facts["stretch_bps_ema100"]
+            out = {"trades": [{"position_id": p["id"], "action": "hold", "thesis": "plan unchanged"} for p in opens],
+                   "new_trade": {"action": "none"}, "next_check_min": 30,
+                   "wake_when": [{"type": "price_above", "value": px * 1.002, "why": "breakout up"},
+                                 {"type": "price_below", "value": px * 0.998, "why": "breakout down"}]}
             if abs(dev) >= 20 and not facts["has_open_positions_full"]:
                 act = "short" if dev > 0 else "long"
-                inv = facts["price"] * (1 + (0.003 if act == "short" else -0.003))
-                out = {"action": act, "confidence": 0.55, "horizon_min": 60,
-                       "thesis": f"Price {dev:.0f} bps from EMA100; fade stretch.",
-                       "invalidation_price": inv}
-            else:
-                out = {"action": "wait", "confidence": 0.5, "horizon_min": 30,
-                       "thesis": "No clear edge.", "invalidation_price": 0.0}
+                sgn = 1 if act == "long" else -1
+                out["new_trade"] = {"action": act, "confidence": 0.55, "expected_minutes": 40,
+                                    "target_price": px * (1 + sgn * 0.0012), "invalidation_price": px * (1 - sgn * 0.003),
+                                    "thesis": f"Price {dev:.0f} bps from EMA100; fade stretch."}
             text = json.dumps(out)
         except Exception:  # pragma: no cover
             text = "not json"
         return LLMResult(text, self.model_id, time.time() - t0)
-
-
-def _opts(cfg: Config) -> dict:
-    """AGENTn_ options from .env for this agent (api_key, base_url, account_id, min_gap_s, extra)."""
-    return AGENT_OPTS.get(cfg.agent_name, {})
 
 
 # ---------------------------------------------------------------- chat models
@@ -238,9 +235,9 @@ class ForecastClient(LLMClient):
             time.sleep(wait)
         t0 = time.time()
         try:
-            summary = user.split("SUMMARY:")[1].split("\nFACTS_JSON:")[0].strip()
+            summary = user.split("SUMMARY:")[1].split("\nCANDLES_1M")[0].strip()
             facts = json.loads(user.split("FACTS_JSON:")[1].split("\nOPEN_POSITIONS")[0])
-            opens = json.loads(user.split("OPEN_POSITIONS:")[1].split("\nRECENT_JOURNAL")[0])
+            opens = json.loads(user.split("OPEN_POSITIONS:")[1].split("\nWAKE_CONDITIONS_YOU_SET")[0])
         except Exception:
             return LLMResult("", mid, 0.0, error="prompt_parse_failed")
         self._last = time.time()

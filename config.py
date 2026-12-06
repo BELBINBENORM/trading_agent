@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from dotenv import load_dotenv
 load_dotenv()
 
-PROMPT_VERSION = "p2.0"
+PROMPT_VERSION = "p3.0"
 
 
 def _load_agents_from_env():
@@ -55,6 +55,7 @@ class Config:
     # BTC values are the measured ones. The GOLD numbers are PLACEHOLDERS: set gold's real spread and a trigger
     # that fits its (lower) volatility before trusting any result.
     symbols: tuple = (("BTCUSD#", 2.9, 20.0), ("GOLD24-7.i#", 3.0, 8.0))
+    default_symbols: tuple = ("BTCUSD#",)     # traded when --symbols is not given (gold: --symbols "BTCUSD#,GOLD24-7.i#")
     # --- multi-agent: each agent = one model, its own book, journal, daily-loss file, magic number ---
     # (name, provider, model_id). providers: groq | cloudflare (chat), clairic | gemini (forecast models)
     agents: tuple = _AGENTS               # from AGENT1_.. in .env (see .env.example), else the 5 defaults
@@ -90,6 +91,7 @@ class Config:
     move_window_min: int = 10              # code measures the move over the last N minutes
     move_lookback_min: int = 1440          # "normal move" = RMS of N-minute moves over this many minutes
     move_mult: float = 1.5                 # fire when |move| >= move_mult x normal move ...
+    move_max_bps: float = 50.0             # threshold never goes above this, so a wild day or a bad bar cannot silence the model
     move_min_bps: float = 6.0              # ... and |move| >= this (about 2x the round-trip cost)
     move_rearm_frac: float = 0.6           # after firing, wait until |move| falls below 0.6 x threshold
     max_calls_per_hour: int = 8            # entry-call cap per hour so the daily budget is not spent early
@@ -97,7 +99,10 @@ class Config:
     review_max_per_position: int = 3       # at most N re-asks per open trade
     review_gap_min: int = 5                # min minutes between re-asks of the same trade
     review_reserve_calls: int = 20         # extra daily calls that only reviews of open trades may use
-    heartbeat_min: int = 0                 # >0: also call when nothing has fired for N minutes (0 = off)
+    heartbeat_min: int = 60                # safety floor: call when nothing has woken the model for N minutes (0 = off)
+    wake_gap_min: int = 3                  # min minutes between calls when the model's own wake condition fires
+    wake_expire_min: int = 240             # wake conditions the model sets expire after this long
+    wake_max_conditions: int = 5
 
     # --- risk gate ---
     min_target_bps: float = 6.0            # target must be at least this far from price (about 2x the cost)

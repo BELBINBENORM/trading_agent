@@ -61,7 +61,7 @@ def in_news_window(ts, cfg=CFG):
 def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState, ts, cfg=CFG):
     """Returns (approved: bool, reason: str, decision_with_clamped_fields, stop_bps | None)."""
     state.roll(ts)
-    if decision.action in ("wait", "close", "update"):
+    if decision.action in ("wait", "close", "update", "hold"):
         return True, "ok", decision, None
     if state.s["halted"]:
         return False, "daily_loss_limit", decision, None

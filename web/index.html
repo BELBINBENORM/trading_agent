@@ -21,13 +21,12 @@ select{font:inherit;background:var(--surface);color:var(--ink);border:1px solid 
 </style></head><body>
 <h1>Trading agents <span id="sym" class="sub"></span></h1>
 <p class="sub" id="status">Loading…</p>
-<div class="legend" id="symbols" style="font-size:15px"></div>
 <div class="tiles" id="tiles"></div>
 
 <div class="card"><h2>Candles (1 minute) with each model's trades</h2>
 <p class="sub">Triangle = entry (up = long, down = short), circle = exit, dashed line joins them. Colour = model. Times are UTC.
 Window <select id="win"><option value="60">60 min</option><option value="120" selected>2 hours</option><option value="240">4 hours</option><option value="720">12 hours</option></select>
-Model <select id="who"></select></p>
+Stock <select id="csym"></select> Model <select id="who"></select></p>
 <div class="legend" id="legend"></div><canvas id="candles" height="460"></canvas><div class="tip"></div></div>
 
 <div class="card"><h2>Profit / loss per model (cumulative net bps, after cost)</h2>
@@ -39,20 +38,21 @@ Model <select id="who"></select></p>
 Range <select id="scoremode"><option value="cur">current run</option><option value="all">all history + current run (same model only)</option></select></p>
 <div class="scroll"><table id="score"></table></div></div>
 
-<div class="card"><h2>Why quiet? Trigger status per model</h2>
+<div class="card"><h2>Why quiet? Trigger status per model and stock</h2>
 <p class="sub">A model is called only when the last <span id="qw">10</span> minutes move more than the threshold, or an open trade needs a review. Limits: cooldown, calls per hour, calls per day.</p>
 <div class="scroll"><table id="quiet"></table></div></div>
 
 <div class="card"><h2>Trade history</h2>
-<p class="sub">Newest first. Model <select id="tw"></select> · showing up to 200 rows. Open positions show unrealised bps.</p>
+<p class="sub">Newest first. Model <select id="tw"></select> Stock <select id="tsym"></select> Rows <select id="tn"><option>25</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select> · open positions show unrealised bps.</p>
 <div class="scroll"><table id="trades"></table></div></div>
 
-<div class="card"><h2>Model calls today (UTC day <span id="day"></span>)</h2>
+<div class="card"><h2>Model calls</h2>
+<p class="sub">Calls = this run / all runs of the same model. Failed, Long, Short, Close, Wait, rejected and latency are for today (UTC day <span id="day"></span>). Both stocks combined.</p>
 <div class="scroll"><table id="calls"></table></div></div>
 
 <script>
 const $=id=>document.getElementById(id),css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-let S=null,hidden=new Set(),SYM=null;
+let S=null,hidden=new Set();
 const names=()=>S.agents.map(a=>a.name),color=n=>{const i=names().indexOf(n);return i<0?css("--ink"):css("--s"+(i%5+1))};
 const hm=t=>new Date(t*1000).toISOString().slice(11,16),dt=t=>t?new Date(t*1000).toISOString().slice(5,16).replace("T"," "):"–";
 const f1=v=>v==null||Number.isNaN(v)?"–":v.toFixed(1),f2=v=>v==null||Number.isNaN(v)?"–":v.toFixed(2),pc=v=>v==null||Number.isNaN(v)?"–":Math.round(v*100)+"%";
@@ -64,9 +64,10 @@ const nice=(lo,hi)=>{const raw=(hi-lo)/5,mag=10**Math.floor(Math.log10(raw||1)),
 
 function candles(){
   const cv=$("candles"),{g,W,H}=setup(cv),L=4,R=70,T=10,B=22,who=$("who").value,mins=+$("win").value;
-  if(!S.bars.length){g.fillStyle=css("--ink2");g.fillText("Waiting for price data",12,30);return}
-  const t1=S.bars[S.bars.length-1][0]+60,t0=t1-mins*60,bars=S.bars.filter(b=>b[0]>=t0);
-  const tr=S.trades.filter(t=>(who==="all"||t.agent===who)&&!hidden.has(t.agent));
+  const sym=$("csym").value,BR=S.bars[sym]||[];
+  if(!BR.length){g.fillStyle=css("--ink2");g.fillText("Waiting for price data",12,30);return}
+  const t1=BR[BR.length-1][0]+60,t0=t1-mins*60,bars=BR.filter(b=>b[0]>=t0);
+  const tr=S.trades.filter(t=>t.symbol===sym&&(who==="all"||t.agent===who)&&!hidden.has(t.agent));
   let lo=Math.min(...bars.map(b=>b[3])),hi=Math.max(...bars.map(b=>b[2]));const pad=(hi-lo)*.08||10;lo-=pad;hi+=pad;
   const X=t=>L+(t-t0)/(t1-t0)*(W-L-R),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B);
   g.strokeStyle=css("--grid");g.fillStyle=css("--ink2");g.lineWidth=1;const st=nice(lo,hi);
@@ -118,8 +119,8 @@ function pnl(){
 function tables(){
   const A=S.agents,tot=A.reduce((s,a)=>s+a.current.total,0),openN=A.reduce((s,a)=>s+a.open,0);
   const best=[...A].sort((a,b)=>b.current.total-a.current.total)[0];
-  $("tiles").innerHTML=[["Price now",S.bars.length?px(S.bars[S.bars.length-1][4]):"–","last closed minute "+(S.last_bar?hm(S.last_bar)+" UTC":"")],
-    ["Models",A.length,"each trades its own book"],["Open positions",openN,"all models"],
+  $("tiles").innerHTML=[...S.symbols.map(s=>["Price · "+s,S.prices[s]!=null?px(S.prices[s]):"–","last closed minute "+(S.last_bar[s]?hm(S.last_bar[s])+" UTC":"")]),
+    ["Models",A.length,"each trades its own book, both stocks"],["Open positions",openN,"all models"],
     ["Closed trades",A.reduce((s,a)=>s+a.current.n,0),"current run"],
     ["Total net (all models)",f1(tot)+" bps","current run"],["Best model",best&&best.current.n?best.name:"–",best&&best.current.n?f1(best.current.total)+" bps":""]]
     .map(([k,v,s])=>`<div class="tile"><span>${k}</span><b style="${String(v).length>12?"font-size:15px":""}">${v}</b><span>${s}</span></div>`).join("");
@@ -127,37 +128,40 @@ function tables(){
     A.map(a=>{const r=get(a),g=r.agent,b=r.baselines,tot=extra?r.total:a.current.total;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td>${extra?`<td>${r.runs}</td>`:""}<td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("");
   const all=$("scoremode").value==="all";
   $("score").innerHTML=all?scoreTable(a=>a.overall,true):scoreTable(a=>a.report,false);
-  $("qw").textContent=(A[0]&&A[0].quiet.window)||10;
-  $("quiet").innerHTML="<tr><th>Model</th><th>Move now (bps)</th><th>Normal (RMS)</th><th>Threshold</th><th>Armed</th><th>Calls this hour</th><th>Calls today</th><th>Cooldown left</th><th>Open trades</th><th class='l'>Status</th></tr>"+
-    A.map(a=>{const q=a.quiet||{},m=q.move,thr=q.thr;let why="waiting for data";
+  $("qw").textContent=(A[0]&&A[0].quiet[0]&&A[0].quiet[0].window)||10;
+  $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th>Move now (bps)</th><th>Normal move</th><th>Threshold</th><th>Armed</th><th>Calls this hour</th><th>Calls today</th><th>Cooldown left</th><th>Open trades</th><th class='l'>Waiting for (its own wake conditions)</th><th class='l'>Status</th></tr>"+
+    A.flatMap(a=>(a.quiet||[]).map(q=>{const m=q.move,thr=q.thr;let why="waiting for data (or a gap in the price feed)";
       if(q.mode==="legacy")why="legacy triggers (stretch / volatility / levels / session)";
       else if(m!=null){if(q.calls_day>=q.max_per_day)why="daily call budget used";else if(q.calls_hour>=q.max_per_hour)why="hourly cap reached";
         else if(Math.abs(m)>=thr&&!q.armed)why="move is big but waiting for it to fade first";else if(Math.abs(m)>=thr&&q.cooldown_left_min>0)why="move is big, cooldown "+q.cooldown_left_min.toFixed(0)+" min";
         else if(Math.abs(m)>=thr)why="TRIGGER on this bar";else why="quiet: move "+f1(Math.abs(m))+" < "+f1(thr)+" bps"}
-      return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td class="${cl(m)}">${f1(m)}</td><td>${f1(q.sigma)}</td><td>${f1(thr)}</td><td>${q.armed?"yes":"no"}</td><td>${q.calls_hour??"–"} / ${q.max_per_hour}</td><td>${q.calls_day??"–"} / ${q.max_per_day}</td><td>${q.cooldown_left_min!=null?q.cooldown_left_min.toFixed(0)+" min":"–"}</td><td>${q.open??"–"}</td><td class="l">${why}</td></tr>`}).join("");
-  const w=$("tw").value;let rows=S.trades.filter(t=>w==="all"||t.agent===w).sort((a,b)=>(b.exit_ts||1e12)-(a.exit_ts||1e12)).slice(0,200);
-  $("trades").innerHTML="<tr><th>Model</th><th>ID</th><th>Side</th><th>Entry (UTC)</th><th>Exit (UTC)</th><th>Entry px</th><th>Target</th><th>Exit px</th><th>Gross bps</th><th>Net bps</th><th>Reason</th><th class='l'>Setup</th><th class='l'>Thesis</th></tr>"+
-    (rows.length?rows.map(t=>`<tr><td><i class="key" style="background:${color(t.agent)}"></i> ${esc(t.agent)}</td><td>${t.id}</td><td>${t.side}</td><td>${dt(t.entry_ts)}</td><td>${t.status==="open"?"open":dt(t.exit_ts)}</td><td>${px(t.entry)}</td><td>${px(t.target)}</td><td>${px(t.exit)}</td><td class="${cl(t.gross)}">${f1(t.gross)}</td><td class="${cl(t.net)}">${f1(t.net)}</td><td>${t.reason}</td><td class="l">${esc(t.setup)}</td><td class="l" title="${esc(t.thesis)}">${esc((t.thesis||"").slice(0,70))}</td></tr>`).join(""):"<tr><td>No trades yet.</td></tr>");
-  $("day").textContent=S.day||"";
-  $("calls").innerHTML="<tr><th>Model</th><th>Provider / model id</th><th>Calls</th><th>Budget/day</th><th>Failed</th><th>Long</th><th>Short</th><th>Close</th><th>Wait</th><th>Risk-gate rejected</th><th>Avg latency</th><th>Last called (UTC)</th><th class='l'>Last triggers</th><th class='l'>Last error</th></tr>"+
-    A.map(a=>{const c=a.calls;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${a.provider} · ${esc(a.model_id)}</td><td>${c.calls}</td><td>${S.max_triggers_per_day}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`}).join("");
+      return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td><td class="${cl(m)}">${f1(m)}</td><td>${f1(q.sigma)}</td><td>${f1(thr)}</td><td>${q.armed?"yes":"no"}</td><td>${q.calls_hour??"–"} / ${q.max_per_hour}</td><td>${q.calls_day??"–"} / ${q.max_per_day}</td><td>${q.cooldown_left_min!=null?q.cooldown_left_min.toFixed(0)+" min":"–"}</td><td>${q.open??"–"}</td><td class="l">${esc((q.wake||[]).join("; ")||"–")}</td><td class="l">${why}</td></tr>`})).join("");
+  const w=$("tw").value,ts=$("tsym").value,nr=+$("tn").value;
+  const rows=S.trades.filter(t=>(w==="all"||t.agent===w)&&(ts==="all"||t.symbol===ts)).sort((a,b)=>(b.exit_ts||1e12)-(a.exit_ts||1e12)).slice(0,nr);
+  $("trades").innerHTML="<tr><th>Model</th><th>Stock</th><th>ID</th><th>Side</th><th>Entry (UTC)</th><th>Exit (UTC)</th><th>Entry px</th><th>Target</th><th>Exit px</th><th>Gross bps</th><th>Net bps</th><th>Reason</th><th class='l'>Setup</th><th class='l'>Thesis</th></tr>"+
+    (rows.length?rows.map(t=>`<tr><td><i class="key" style="background:${color(t.agent)}"></i> ${esc(t.agent)}</td><td>${esc(t.symbol)}</td><td>${t.id}</td><td>${t.side}</td><td>${dt(t.entry_ts)}</td><td>${t.status==="open"?"open":dt(t.exit_ts)}</td><td>${px(t.entry)}</td><td>${px(t.target)}</td><td>${px(t.exit)}</td><td class="${cl(t.gross)}">${f1(t.gross)}</td><td class="${cl(t.net)}">${f1(t.net)}</td><td>${t.reason}</td><td class="l">${esc(t.setup)}</td><td class="l" title="${esc(t.thesis)}">${esc((t.thesis||"").slice(0,70))}</td></tr>`).join(""):"<tr><td>No trades yet.</td></tr>");
+  $("day").textContent=Object.values(S.days||{})[0]||"";
+  $("calls").innerHTML="<tr><th>Model</th><th>Calls (current run)</th><th>Calls (overall)</th><th>Failed</th><th>Long</th><th>Short</th><th>Close</th><th>Wait</th><th>Risk-gate rejected</th><th>Avg latency</th><th>Last called (UTC)</th><th class='l'>Last triggers</th><th class='l'>Last error</th></tr>"+
+    A.map(a=>{const c=a.calls;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${c.current}</td><td>${c.overall}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`}).join("");
 }
 function lastCalled(c){const t=c.last_called||c.last_bar;if(!t)return"–";const m=Math.max(0,Math.round((S.now-t)/60));
   return new Date(t*1000).toISOString().slice(11,19)+(c.last_called?"":" (bar)")+" · "+(m<1?"just now":m<120?m+" min ago":Math.round(m/60)+" h ago")}
-function fillSelects(){const cur=[$("who").value,$("tw").value];
-  const opt=['<option value="all">All models</option>',...names().map(n=>`<option>${esc(n)}</option>`)].join("");
-  if($("who").dataset.n!==names().join()){$("who").innerHTML=opt;$("tw").innerHTML=opt;$("who").dataset.n=names().join();if(cur[0])$("who").value=cur[0];if(cur[1])$("tw").value=cur[1]}}
+function fillSelects(){const cur=["who","tw","csym","tsym"].map(i=>$(i).value),key=names().join()+"|"+S.symbols.join();
+  if($("who").dataset.n===key)return;
+  const mo=['<option value="all">All models</option>',...names().map(n=>`<option>${esc(n)}</option>`)].join("");
+  $("who").innerHTML=mo;$("tw").innerHTML=mo;
+  $("csym").innerHTML=S.symbols.map(s=>`<option>${esc(s)}</option>`).join("");
+  $("tsym").innerHTML='<option value="all">All stocks</option>'+S.symbols.map(s=>`<option>${esc(s)}</option>`).join("");
+  ["who","tw","csym","tsym"].forEach((i,k)=>{if(cur[k])$(i).value=cur[k]});$("who").dataset.n=key}
 function render(){
   fillSelects();
   $("legend").innerHTML=names().map(n=>`<button class="${hidden.has(n)?"off":""}" data-n="${esc(n)}"><i class="key" style="background:${color(n)}"></i>${esc(n)}</button>`).join("");
-  $("sym").textContent=S.symbol+" · run "+S.run;
-  $("symbols").innerHTML=(S.symbols||[]).map(s=>`<button class="${s.symbol===S.symbol?"":"off"}" data-s="${esc(s.symbol)}"><b>${esc(s.symbol)}</b> net <span class="${cl(s.total)}">${f1(s.total)}</span> bps · ${s.open} open · ${s.trades} trades</button>`).join("");
+  $("sym").textContent=S.symbols.join(" + ")+" · run "+S.run;
   $("status").textContent="Updated "+new Date().toLocaleTimeString()+" · refreshes every 10 s · shadow/demo only, not financial advice";
   candles();pnl();tables();
 }
-$("symbols").onclick=e=>{const b=e.target.closest("button");if(!b)return;SYM=b.dataset.s;poll()};
 $("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
-["win","who","pnlmode","tw","scoremode"].forEach(i=>$(i).onchange=()=>S&&render());
-async function poll(){try{const r=await fetch("/api/state?symbol="+encodeURIComponent(SYM||""));if(!r.ok)throw new Error(r.status);S=await r.json();if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
+["win","who","pnlmode","tw","scoremode","csym","tsym","tn"].forEach(i=>$(i).onchange=()=>S&&render());
+async function poll(){try{const r=await fetch("/api/state");if(!r.ok)throw new Error(r.status);S=await r.json();if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
 poll();setInterval(poll,10000);addEventListener("resize",()=>S&&S.agents.length&&render());
 </script></body></html>
