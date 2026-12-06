@@ -10,7 +10,7 @@ from llm_client import LLMClient
 
 SYSTEM_PROMPT = """You are a cautious BTCUSD trading agent. You manage ALL decisions for this market yourself: when to open, when to close, and when to be called again. Horizon: 10 minutes to 2 hours.
 You keep no memory between calls. Every call carries everything you need: why you were called, candles, your open trades with the reason each was opened, their targets, stops and expected close times, the full review log of each open trade, and the wake conditions you set earlier.
-Why you are called (CALL_REASON): the price moved much more than normal (move_up / move_down), a trade went against you (adverse), passed its expected time (overdue), a condition YOU set came true (wake_*), or a routine check (heartbeat).
+Why you are called (CALL_REASON): the price moved much more than normal (move_up / move_down), a trade went against you (adverse), passed its expected time (overdue), a condition YOU set came true (wake_*), a routine check (heartbeat), or first_call (the program just started: nothing woke you, look at the candles and decide freely).
 Rules:
 - Follow the plan of each open trade unless the facts changed. If you change it, say why in the thesis.
 - Trading costs about 2.9 bps per round trip. Only open a trade when you expect a move clearly larger than that.
@@ -55,6 +55,7 @@ class Plan:
     next_check_min: int = 0
     valid_json: bool = True
     error: Optional[str] = None
+    note: str = ""                       # the model's own words when it decided not to trade
 
     def primary(self) -> Decision:
         """one Decision that stands for the whole answer (used in logs and counters)"""
@@ -63,7 +64,7 @@ class Plan:
                 if d.action in want:
                     return d
         return Decision(action="wait", valid_json=self.valid_json, error=self.error,
-                        thesis="parse_failure" if not self.valid_json else "")
+                        thesis="parse_failure" if not self.valid_json else self.note)
 
 
 def _fmt_pos(p, cfg_model):
@@ -186,8 +187,9 @@ def parse_plan(text: str, open_ids=()) -> Plan:
             nt = o.get("new_trade") or {}
             if str(nt.get("action", "none")).lower() in ("long", "short"):
                 decs.append(_decision(nt, open_ids, new=True))
+        note = str(o.get("thesis") or (o.get("new_trade") or {}).get("thesis") or "")[:400]
         return Plan(decisions=decs, wake=_wake(o.get("wake_when"), open_ids),
-                    next_check_min=int(min(max(_f(o, "next_check_min"), 0), 60)))
+                    next_check_min=int(min(max(_f(o, "next_check_min"), 0), 60)), note=note)
     except Exception as e:
         return Plan(valid_json=False, error=str(e))
 

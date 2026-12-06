@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from dotenv import load_dotenv
 load_dotenv()
 
-PROMPT_VERSION = "p3.0"
+PROMPT_VERSION = "p3.1"
 
 
 def _load_agents_from_env():
@@ -31,7 +31,8 @@ def _load_agents_from_env():
         agents = [("gpt-oss-120b", "groq", "openai/gpt-oss-120b"), ("qwen3.8-27b", "groq", "qwen/qwen3.8-27b"),
                   ("glm-4.7-flash", "cloudflare", "@cf/zai-org/glm-4.7-flash"),
                   ("clairic", "clairic", "@cf/cloudflare/clairic"),
-                  ("gemini-decision-1", "gemini", "gemini-decision-1")]
+                  ("gemini-decision-1", "gemini", "gemini-decision-1"),
+                  ("gpt-oss-20b", "groq", "openai/gpt-oss-20b")]
     return tuple(agents), opts
 
 

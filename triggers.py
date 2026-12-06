@@ -21,6 +21,7 @@ class TriggerEngine:
         self.armed = True
         self.first_ts = None
         self.status = {}
+        self.first_done = False   # the first call after start is made without any condition
         self.wake = []          # conditions the model asked for (list shared with the runner)
         self.last_any = None
 
@@ -31,9 +32,20 @@ class TriggerEngine:
         return False
 
     def check(self, df, i, ctx, open_positions=None) -> list:
-        if self.cfg.trigger_mode == "legacy":
-            return self._legacy(df, i, ctx, open_positions)
-        return self._move_mode(df, i, ctx, open_positions)
+        names = (self._legacy(df, i, ctx, open_positions) if self.cfg.trigger_mode == "legacy"
+                 else self._move_mode(df, i, ctx, open_positions))
+        if not self.first_done:
+            # The very first call after start: no trigger, no cooldown, no time rule. The model just looks and decides.
+            self.first_done = True
+            if "first_call" not in names:
+                ts = df.index[i]
+                if not names:
+                    self.fired_today[ts.date()] = self.fired_today.get(ts.date(), 0) + 1
+                    self.last_any = ts
+                names = ["first_call"] + list(names)
+            ctx["call_notes"] = ["first call after start: nothing woke you. Look at the candles and decide freely: "
+                                 "open a trade or not, and tell me when to wake you next"] + list(ctx.get("call_notes") or [])
+        return names
 
     # ---------------------------------------------------------------- move mode
     def _move(self, df, i):
@@ -122,6 +134,87 @@ class TriggerEngine:
                 keep.append(w)
         return hits, keep
 
+    def _cond_rows(self, ts, px, df, i, open_positions, move, thr, cool_left, ref):
+        """Every condition that can wake the model, with its current value: for the dashboard."""
+        cfg, rows = self.cfg, []
+        hour, day = ts.floor("h"), ts.date()
+
+        def row(src, name, now, need, state):
+            rows.append({"src": src, "name": name, "now": now, "need": need, "state": state})
+
+        if move is None:
+            row("code", f"price move in {cfg.move_window_min} min", "no data (feed gap or warm-up)", f">= {thr or '?'} bps", "waiting for data")
+        else:
+            met = abs(move) >= thr
+            if not met:
+                st = f"waiting: {thr - abs(move):.1f} bps short"
+            elif not self.armed:
+                st = f"met, waiting for the move to fade below {cfg.move_rearm_frac * thr:.0f} bps"
+            elif cool_left > 0:
+                st = f"met, cooldown {cool_left:.0f} min"
+            elif self.fired_hour.get(hour, 0) >= cfg.max_calls_per_hour:
+                st = "met, hourly call cap reached"
+            elif self.fired_today.get(day, 0) >= cfg.max_triggers_per_day:
+                st = "met, daily call budget used"
+            else:
+                st = "TRIGGER now"
+            row("code", f"price move in {cfg.move_window_min} min", f"{abs(move):.1f} bps", f">= {thr:.1f} bps", st)
+        if cfg.heartbeat_min > 0:
+            idle = (ts - ref).total_seconds() / 60
+            row("safety", "no call for too long", f"{idle:.0f} min since last call", f">= {cfg.heartbeat_min} min",
+                "TRIGGER now" if idle >= cfg.heartbeat_min else f"waiting: {cfg.heartbeat_min - idle:.0f} min left")
+        pos = {p["id"]: p for p in (open_positions or []) if p.get("entry_px") is not None}
+        for w in self.wake:
+            t, v = w["type"], w.get("value")
+            nm = f"{t}" + (f" ({w['trade']})" if w.get("trade") else "") + (f" - {w['why']}" if w.get("why") else "")
+            if t in ("price_above", "price_below"):
+                gap = (v / px - 1) * 1e4
+                ok = px >= v if t == "price_above" else px <= v
+                row("model", nm, f"{px:,.2f}", f"{'>=' if t == 'price_above' else '<='} {v:,.2f}",
+                    "met" if ok else f"waiting: {abs(gap):.1f} bps away")
+            elif t == "after_minutes":
+                left = (w["at"] - ts).total_seconds() / 60
+                row("model", nm, f"{max(left, 0):.0f} min left", f"{v:g} min after the call", "met" if left <= 0 else "waiting")
+            elif t == "move_bps":
+                k = int(w.get("window_min") or 10)
+                m = abs((px / float(df["close"].iloc[i - k]) - 1) * 1e4) if i >= k else 0.0
+                row("model", nm, f"{m:.1f} bps in {k} min", f">= {v:g} bps", "met" if m >= v else f"waiting: {v - m:.1f} bps short")
+            else:
+                shown = False
+                for pid, p in pos.items():
+                    if w.get("trade") not in (None, pid):
+                        continue
+                    sgn = 1 if p["side"] == "long" else -1
+                    pnl = sgn * (px / p["entry_px"] - 1) * 1e4
+                    if t == "trade_pnl_below_bps":
+                        now, need, ok = f"{pid}: {pnl:+.1f} bps", f"<= {v:g} bps", pnl <= v
+                    elif t == "trade_pnl_above_bps":
+                        now, need, ok = f"{pid}: {pnl:+.1f} bps", f">= {v:g} bps", pnl >= v
+                    elif t == "near_target" and p.get("target_px"):
+                        d = abs(p["target_px"] / px - 1) * 1e4
+                        now, need, ok = f"{pid}: {d:.1f} bps from target", f"<= {v:g} bps", d <= v
+                    elif t == "near_stop":
+                        d = abs(p["stop_px"] / px - 1) * 1e4
+                        now, need, ok = f"{pid}: {d:.1f} bps from stop", f"<= {v:g} bps", d <= v
+                    else:
+                        continue
+                    row("model", nm, now, need, "met" if ok else "waiting")
+                    shown = True
+                if not shown:
+                    row("model", nm, "no matching open trade", f"{v:g}", "waiting")
+        for pid, p in pos.items():
+            sgn = 1 if p["side"] == "long" else -1
+            pnl = sgn * (px / p["entry_px"] - 1) * 1e4
+            stop_bps = abs(p["entry_px"] - p["stop_px"]) / p["entry_px"] * 1e4
+            age = (ts - p["opened_at"]).total_seconds() / 60
+            exp = p.get("expected_min") or p["horizon_min"]
+            n = self.rev.get(pid, {}).get("n", 0)
+            tag = "" if n < cfg.review_max_per_position else " (review limit used)"
+            row("trade", f"trade {pid} going against you{tag}", f"{pnl:+.1f} bps", f"<= {-cfg.review_adverse_frac * stop_bps:.1f} bps",
+                "met" if pnl <= -cfg.review_adverse_frac * stop_bps else "waiting")
+            row("trade", f"trade {pid} past its expected time{tag}", f"{age:.0f} min old", f">= {exp:.0f} min", "met" if age >= exp else f"waiting: {exp - age:.0f} min left")
+        return rows
+
     def _move_mode(self, df, i, ctx, open_positions):
         cfg = self.cfg
         ts = df.index[i]
@@ -152,7 +245,7 @@ class TriggerEngine:
         self.status = dict(ts=str(ts), move=move, sigma=sigma, thr=thr, armed=self.armed,
                            calls_hour=self.fired_hour.get(hour, 0), calls_day=used, cooldown_left_min=cool_left,
                            open=len(open_positions or []),
-                           wake=[f"{w['type']} {w.get('value')}" + (f" ({w['why']})" if w.get("why") else "") for w in self.wake])
+                           conditions=self._cond_rows(ts, px, df, i, open_positions, move, thr, cool_left, ref))
         budget_ok = used < cfg.max_triggers_per_day and self.fired_hour.get(hour, 0) < cfg.max_calls_per_hour
         if entry and (not budget_ok or cool_left > 0):
             entry = []                                     # entry limits hit (the move may still be there later)

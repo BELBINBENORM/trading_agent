@@ -103,17 +103,16 @@ def _merge_calls(parts):
     for p in parts:
         for k, v in p["acts"].items():
             acts[k] = acts.get(k, 0) + v
-    lat = [(p["avg_latency"], p["calls_today"]) for p in parts if p["avg_latency"] is not None]
+    lat = [(p["avg_latency"], p["calls"]) for p in parts if p["avg_latency"] is not None]
     tot = sum(n for _, n in lat)
     stamped = [p for p in parts if p["last_called"] or p["last_bar"]]
     last = max(stamped, key=lambda p: (p["last_called"] or 0, p["last_bar"] or 0), default=None)
     errs = [p for p in parts if p["last_error"]]
-    return dict(current=sum(p["current"] for p in parts), overall=sum(p["overall"] for p in parts),
-                calls_today=sum(p["calls_today"] for p in parts), failed=sum(p["failed"] for p in parts),
-                acts=acts, gate_rejected=sum(p["gate_rejected"] for p in parts),
+    return dict(calls=sum(p["calls"] for p in parts), failed=sum(p["failed"] for p in parts), acts=acts,
+                gate_rejected=sum(p["gate_rejected"] for p in parts),
                 avg_latency=(sum(a * n for a, n in lat) / tot) if tot else None,
                 last_called=last["last_called"] if last else None, last_bar=last["last_bar"] if last else None,
-                last_triggers=last["last_triggers"] if last else None,
+                last_triggers=last["last_triggers"] if last else None, last_answer=last["last_answer"] if last else None,
                 last_error=errs[-1]["last_error"] if errs else None)
 
 
@@ -164,28 +163,25 @@ class Dashboard:
             runs.append(dict(run=run, trades=[_fix(t) for t in self._rows(p)], decisions=dec, base=base))
         return runs
 
-    def calls(self, name, day, model_id, current_n):
-        allrows, rows = [], []
+    def calls(self, name, run_id, model_id):
+        """everything about the model's calls in the CURRENT run only"""
+        rows = []
         for p in self._paths(name, "decisions"):
-            dec = self._rows(p)
-            if self._is_stub(dec):
-                continue
-            mine = [r for r in dec if not model_id or r.get("model_id") == model_id]
-            allrows += mine
-            rows += [r for r in mine if str(r.get("ts", ""))[:10] == day]
+            if os.path.basename(p)[: -len("_decisions.jsonl")] == run_id:
+                rows = [r for r in self._rows(p) if not model_id or r.get("model_id") == model_id]
         acts = {"long": 0, "short": 0, "close": 0, "wait": 0}
         for r in rows:
             acts[r.get("action", "wait")] = acts.get(r.get("action", "wait"), 0) + 1
         lat = [r["latency_s"] for r in rows if r.get("latency_s") is not None]
         errs = [r for r in rows if r.get("llm_error") or r.get("parse_error")]
         stamped = [r["called_at"] for r in rows if r.get("called_at")]
-        return dict(current=current_n, overall=len(allrows), calls_today=len(rows),
-                    failed=sum(not r.get("valid_json", True) for r in rows), acts=acts,
+        return dict(calls=len(rows), failed=sum(not r.get("valid_json", True) for r in rows), acts=acts,
                     gate_rejected=sum(r.get("gate_approved") is False for r in rows),
                     avg_latency=(sum(lat) / len(lat)) if lat else None,
                     last_called=_ep(max(stamped)) if stamped else None,
                     last_bar=_ep(rows[-1]["ts"]) if rows else None,
                     last_triggers=rows[-1].get("triggers") if rows else None,
+                    last_answer=(rows[-1].get("thesis") or "")[:140] if rows else None,
                     last_error=(errs[-1].get("llm_error") or errs[-1].get("parse_error")) if errs else None)
 
 
@@ -211,7 +207,7 @@ class Hub:
 
     def state(self, symbol=None):
         views = self.views
-        out = dict(now=time.time(), run=self.base_id, symbols=list(views), agents=[], trades=[],
+        out = dict(now=time.time(), run=self.base_id, symbols=list(views), agents=[], trades=[], trades_hist=[],
                    bars={}, prices={}, last_bar={}, days={})
         for sym, v in views.items():
             df = v.df
@@ -263,10 +259,17 @@ class Hub:
                   tuple(sum(len(b) for b in d.values()) for d in all_base.values()))
             rep = self._cached((k1[:2], k1), lambda: _combined_report(cur_tr, cur_base, cur_dec))
             rep_all = self._cached((k2[:2], k2), lambda: _combined_report(all_tr, all_base, all_dec))
+            for s in past:
+                for p in past[s]:
+                    for t in p["trades"]:
+                        out["trades_hist"].append(dict(agent=name, symbol=s, id=t["id"], side=t["side"], setup=t.get("setup"),
+                                                       thesis=t.get("thesis"), entry_ts=_ep(t["entry_ts"]), exit_ts=_ep(t["exit_ts"]),
+                                                       entry=t.get("entry_raw"), exit=t.get("exit_raw"), gross=t.get("gross_bps"),
+                                                       target=t.get("target_px"), net=t["net_bps"], reason=t.get("exit_reason"),
+                                                       status="closed", run=p["run"]))
             tot_cur = sum(t["net_bps"] for x in cur_tr.values() for t in x)
             tot_all = sum(t["net_bps"] for x in all_tr.values() for t in x)
-            calls = _merge_calls([v.calls(name, out["days"].get(s, ""), r.cfg.model_id, len(r.decisions))
-                                  for s, v, r in runners])
+            calls = _merge_calls([v.calls(name, r.run_id, r.cfg.model_id) for s, v, r in runners])
             quiet = []
             for s, v, r in runners:
                 st = dict(getattr(r.trig, "status", {}) or {})
@@ -286,6 +289,7 @@ class Hub:
                 pnl_history=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for s in past for p in past[s] for t in p["trades"]],
                                    key=lambda z: z[0]),
                 calls=calls, quiet=quiet))
+        out["trades_hist"] = sorted(out["trades_hist"], key=lambda z: -z["exit_ts"])[:1000]
         return out
 
     def start(self, port=8070):

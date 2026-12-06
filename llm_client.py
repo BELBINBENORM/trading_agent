@@ -59,10 +59,16 @@ class StubClient(LLMClient):
         return LLMResult(text, self.model_id, time.time() - t0)
 
 
+def _opts(cfg: Config) -> dict:
+    """AGENTn_ options from .env for this agent (api_key, base_url, account_id, min_gap_s, extra)."""
+    return AGENT_OPTS.get(cfg.agent_name, {})
+
+
 # ---------------------------------------------------------------- chat models
 # optional per-model parameters; if the API answers 400 the call is retried once without them
 EXTRA_PARAMS = {
     "openai/gpt-oss-120b": {"reasoning_effort": "low", "response_format": {"type": "json_object"}},
+    "openai/gpt-oss-20b": {"reasoning_effort": "low", "response_format": {"type": "json_object"}},
     "qwen/qwen3.8-27b": {"reasoning_effort": "none", "response_format": {"type": "json_object"}},
     "@cf/zai-org/glm-4.7-flash": {"chat_template_kwargs": {"enable_thinking": False}},
 }
@@ -204,7 +210,7 @@ def forecast_to_decision(fc: dict, facts: dict, open_positions: list, cfg: Confi
                     "expected_minutes": cfg.fc_horizon_min, "next_check_min": 30,
                     "target_price": px * (1 + exp / 1e4),            # the model's own expected 60-minute move
                     "thesis": thesis, "invalidation_price": px * (1 - sgn * cfg.fc_stop_bps / 1e4)}
-    return {"action": "wait", "confidence": conf, "horizon_min": cfg.fc_horizon_min,
+    return {"action": "wait", "confidence": conf, "horizon_min": cfg.fc_horizon_min, "next_check_min": 20,
             "thesis": thesis + " No trade.", "invalidation_price": 0.0}
 
 

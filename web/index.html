@@ -2,8 +2,8 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trading Agents</title>
 <style>
-:root{--bg:#f6f6f5;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e8e8e6;--up:#00a37a;--dn:#e0443f;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac}
-@media (prefers-color-scheme:dark){:root{--bg:#101010;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#2c2c2c;--up:#2bc79a;--dn:#ef6a65;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b}}
+:root{--bg:#f6f6f5;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e8e8e6;--up:#00a37a;--dn:#e0443f;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#8a6cf0}
+@media (prefers-color-scheme:dark){:root{--bg:#101010;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#2c2c2c;--up:#2bc79a;--dn:#ef6a65;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#9b86f5}}
 *{box-sizing:border-box}body{margin:0 auto;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;padding:16px;max-width:1280px}
 h1{font-size:19px;margin:0}h2{font-size:15px;margin:0 0 4px}.sub{color:var(--ink2);margin:0 0 8px}
 .card{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:14px;margin-top:12px;position:relative}
@@ -30,30 +30,30 @@ Stock <select id="csym"></select> Model <select id="who"></select></p>
 <div class="legend" id="legend"></div><canvas id="candles" height="460"></canvas><div class="tip"></div></div>
 
 <div class="card"><h2>Profit / loss per model (cumulative net bps, after cost)</h2>
-<p class="sub">Each step is one closed trade. Range <select id="pnlmode"><option value="cur">current run</option><option value="all">all history + current run</option></select></p>
+<p class="sub">Each step is one closed trade. Range <select id="pnlmode"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option></select></p>
 <canvas id="pnl" height="300"></canvas><div class="tip"></div></div>
 
 <div class="card"><h2>Score per model</h2>
 <p class="sub">Non-overlapping trades, net of cost, 95% day-block interval. A model is only interesting if it beats ALL baselines AND its interval stays above 0. Small samples prove nothing (SE ≈ 4 bps at 150 trades).
-Range <select id="scoremode"><option value="cur">current run</option><option value="all">all history + current run (same model only)</option></select></p>
+Range <select id="scoremode"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option></select></p>
 <div class="scroll"><table id="score"></table></div></div>
 
 <div class="card"><h2>Why quiet? Trigger status per model and stock</h2>
-<p class="sub">A model is called only when the last <span id="qw">10</span> minutes move more than the threshold, or an open trade needs a review. Limits: cooldown, calls per hour, calls per day.</p>
+<p class="sub">The very first call after start is made without any condition. Every condition that can call a model, with its value now. <b>code</b> = price-move trigger, <b>safety</b> = maximum time without a call, <b>model</b> = conditions the model asked for, <b>trade</b> = reviews of open trades. Calls are counts for the current hour and the current UTC day.</p>
 <div class="scroll"><table id="quiet"></table></div></div>
 
 <div class="card"><h2>Trade history</h2>
-<p class="sub">Newest first. Model <select id="tw"></select> Stock <select id="tsym"></select> Rows <select id="tn"><option>25</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select> · open positions show unrealised bps.</p>
+<p class="sub">Newest first. Range <select id="trange"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option></select> Model <select id="tw"></select> Stock <select id="tsym"></select> Rows <select id="tn"><option>25</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select> · open positions show unrealised bps.</p>
 <div class="scroll"><table id="trades"></table></div></div>
 
 <div class="card"><h2>Model calls</h2>
-<p class="sub">Calls = this run / all runs of the same model. Failed, Long, Short, Close, Wait, rejected and latency are for today (UTC day <span id="day"></span>). Both stocks combined.</p>
+<p class="sub">Everything here is for the <b>current run</b> only (since the program was started). <span id="day" style="display:none"></span></p>
 <div class="scroll"><table id="calls"></table></div></div>
 
 <script>
 const $=id=>document.getElementById(id),css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 let S=null,hidden=new Set();
-const names=()=>S.agents.map(a=>a.name),color=n=>{const i=names().indexOf(n);return i<0?css("--ink"):css("--s"+(i%5+1))};
+const names=()=>S.agents.map(a=>a.name),color=n=>{const i=names().indexOf(n);return i<0?css("--ink"):css("--s"+(i%6+1))};
 const hm=t=>new Date(t*1000).toISOString().slice(11,16),dt=t=>t?new Date(t*1000).toISOString().slice(5,16).replace("T"," "):"–";
 const f1=v=>v==null||Number.isNaN(v)?"–":v.toFixed(1),f2=v=>v==null||Number.isNaN(v)?"–":v.toFixed(2),pc=v=>v==null||Number.isNaN(v)?"–":Math.round(v*100)+"%";
 const px=v=>v==null?"–":v.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -128,21 +128,18 @@ function tables(){
     A.map(a=>{const r=get(a),g=r.agent,b=r.baselines,tot=extra?r.total:a.current.total;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td>${extra?`<td>${r.runs}</td>`:""}<td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("");
   const all=$("scoremode").value==="all";
   $("score").innerHTML=all?scoreTable(a=>a.overall,true):scoreTable(a=>a.report,false);
-  $("qw").textContent=(A[0]&&A[0].quiet[0]&&A[0].quiet[0].window)||10;
-  $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th>Move now (bps)</th><th>Normal move</th><th>Threshold</th><th>Armed</th><th>Calls this hour</th><th>Calls today</th><th>Cooldown left</th><th>Open trades</th><th class='l'>Waiting for (its own wake conditions)</th><th class='l'>Status</th></tr>"+
-    A.flatMap(a=>(a.quiet||[]).map(q=>{const m=q.move,thr=q.thr;let why="waiting for data (or a gap in the price feed)";
-      if(q.mode==="legacy")why="legacy triggers (stretch / volatility / levels / session)";
-      else if(m!=null){if(q.calls_day>=q.max_per_day)why="daily call budget used";else if(q.calls_hour>=q.max_per_hour)why="hourly cap reached";
-        else if(Math.abs(m)>=thr&&!q.armed)why="move is big but waiting for it to fade first";else if(Math.abs(m)>=thr&&q.cooldown_left_min>0)why="move is big, cooldown "+q.cooldown_left_min.toFixed(0)+" min";
-        else if(Math.abs(m)>=thr)why="TRIGGER on this bar";else why="quiet: move "+f1(Math.abs(m))+" < "+f1(thr)+" bps"}
-      return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td><td class="${cl(m)}">${f1(m)}</td><td>${f1(q.sigma)}</td><td>${f1(thr)}</td><td>${q.armed?"yes":"no"}</td><td>${q.calls_hour??"–"} / ${q.max_per_hour}</td><td>${q.calls_day??"–"} / ${q.max_per_day}</td><td>${q.cooldown_left_min!=null?q.cooldown_left_min.toFixed(0)+" min":"–"}</td><td>${q.open??"–"}</td><td class="l">${esc((q.wake||[]).join("; ")||"–")}</td><td class="l">${why}</td></tr>`})).join("");
+  $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th class='l'>Condition</th><th class='l'>Now</th><th class='l'>Needs</th><th class='l'>Status</th><th>Calls this hour</th><th>Calls today</th><th>Cooldown left</th><th>Open trades</th></tr>"+
+    A.flatMap(a=>(a.quiet||[]).flatMap(q=>{const cs=q.conditions&&q.conditions.length?q.conditions:[{src:"code",name:q.mode==="legacy"?"legacy triggers (stretch / volatility / levels / session)":"waiting for data",now:"–",need:"–",state:"–"}];
+      return cs.map((c,k)=>{const first=k===0,st=c.state||"";const hot=/^(TRIGGER|met)/.test(st);
+        return`<tr>${first?`<td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td>`:"<td></td><td></td>"}<td class="l"><b>${esc(c.src)}</b> · ${esc(c.name)}</td><td class="l">${esc(c.now)}</td><td class="l">${esc(c.need)}</td><td class="l ${hot?"pos":""}">${esc(st)}</td>${first?`<td>${q.calls_hour??"–"}</td><td>${q.calls_day??"–"}</td><td>${q.cooldown_left_min!=null?q.cooldown_left_min.toFixed(0)+" min":"–"}</td><td>${q.open??"–"}</td>`:"<td></td><td></td><td></td><td></td>"}</tr>`})})).join("");
   const w=$("tw").value,ts=$("tsym").value,nr=+$("tn").value;
-  const rows=S.trades.filter(t=>(w==="all"||t.agent===w)&&(ts==="all"||t.symbol===ts)).sort((a,b)=>(b.exit_ts||1e12)-(a.exit_ts||1e12)).slice(0,nr);
+  const src=$("trange").value==="all"?S.trades.concat(S.trades_hist||[]):S.trades;
+  const rows=src.filter(t=>(w==="all"||t.agent===w)&&(ts==="all"||t.symbol===ts)).sort((a,b)=>(b.exit_ts||1e12)-(a.exit_ts||1e12)).slice(0,nr);
   $("trades").innerHTML="<tr><th>Model</th><th>Stock</th><th>ID</th><th>Side</th><th>Entry (UTC)</th><th>Exit (UTC)</th><th>Entry px</th><th>Target</th><th>Exit px</th><th>Gross bps</th><th>Net bps</th><th>Reason</th><th class='l'>Setup</th><th class='l'>Thesis</th></tr>"+
     (rows.length?rows.map(t=>`<tr><td><i class="key" style="background:${color(t.agent)}"></i> ${esc(t.agent)}</td><td>${esc(t.symbol)}</td><td>${t.id}</td><td>${t.side}</td><td>${dt(t.entry_ts)}</td><td>${t.status==="open"?"open":dt(t.exit_ts)}</td><td>${px(t.entry)}</td><td>${px(t.target)}</td><td>${px(t.exit)}</td><td class="${cl(t.gross)}">${f1(t.gross)}</td><td class="${cl(t.net)}">${f1(t.net)}</td><td>${t.reason}</td><td class="l">${esc(t.setup)}</td><td class="l" title="${esc(t.thesis)}">${esc((t.thesis||"").slice(0,70))}</td></tr>`).join(""):"<tr><td>No trades yet.</td></tr>");
   $("day").textContent=Object.values(S.days||{})[0]||"";
-  $("calls").innerHTML="<tr><th>Model</th><th>Calls (current run)</th><th>Calls (overall)</th><th>Failed</th><th>Long</th><th>Short</th><th>Close</th><th>Wait</th><th>Risk-gate rejected</th><th>Avg latency</th><th>Last called (UTC)</th><th class='l'>Last triggers</th><th class='l'>Last error</th></tr>"+
-    A.map(a=>{const c=a.calls;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${c.current}</td><td>${c.overall}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`}).join("");
+  $("calls").innerHTML="<tr><th>Model</th><th>Calls</th><th>Failed</th><th>Long</th><th>Short</th><th>Close</th><th>Wait</th><th>Risk-gate rejected</th><th>Avg latency</th><th>Last called (UTC)</th><th class='l'>Last triggers</th><th class='l'>Last answer</th><th class='l'>Last error</th></tr>"+
+    A.map(a=>{const c=a.calls;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${c.calls}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l" title="${esc(c.last_answer)}">${esc((c.last_answer||"–").slice(0,60))}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`}).join("");
 }
 function lastCalled(c){const t=c.last_called||c.last_bar;if(!t)return"–";const m=Math.max(0,Math.round((S.now-t)/60));
   return new Date(t*1000).toISOString().slice(11,19)+(c.last_called?"":" (bar)")+" · "+(m<1?"just now":m<120?m+" min ago":Math.round(m/60)+" h ago")}
@@ -161,7 +158,7 @@ function render(){
   candles();pnl();tables();
 }
 $("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
-["win","who","pnlmode","tw","scoremode","csym","tsym","tn"].forEach(i=>$(i).onchange=()=>S&&render());
+["win","who","pnlmode","tw","scoremode","csym","tsym","tn","trange"].forEach(i=>$(i).onchange=()=>S&&render());
 async function poll(){try{const r=await fetch("/api/state");if(!r.ok)throw new Error(r.status);S=await r.json();if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
 poll();setInterval(poll,10000);addEventListener("resize",()=>S&&S.agents.length&&render());
 </script></body></html>
