@@ -17,6 +17,7 @@ canvas{width:100%;display:block;touch-action:pan-y}
 th,td{text-align:right;padding:5px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}th{color:var(--ink2);font-weight:500;font-size:12px}th:first-child,td:first-child{text-align:left}
 td.l,th.l{text-align:left}.pos{color:var(--up)}.neg{color:var(--dn)}
 select{font:inherit;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:3px 6px}
+.card.min>*:not(h2):not(.minbtn){display:none}.card h2{padding-right:34px}.minbtn{position:absolute;top:10px;right:12px;width:26px;height:26px;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);cursor:pointer;font:600 16px/1 system-ui}
 .verdict{font-size:12px;color:var(--ink2);white-space:normal;max-width:360px;text-align:left}
 </style></head><body>
 <h1>Trading agents <span id="sym" class="sub"></span></h1>
@@ -39,7 +40,7 @@ Range <select id="scoremode"><option value="cur">Current run</option><option val
 <div class="scroll"><table id="score"></table></div></div>
 
 <div class="card"><h2>Why quiet? Trigger status per model and stock</h2>
-<p class="sub">The very first call after start is made without any condition. Every condition that can call a model, with its value now. <b>code</b> = price-move trigger, <b>safety</b> = maximum time without a call, <b>model</b> = conditions the model asked for, <b>trade</b> = reviews of open trades. Calls are counts for the current hour and the current UTC day.</p>
+<p class="sub">The first call after start is made without any condition. After that a model is called only by <b>safety</b> (maximum time without a call, and reviews of open trades) or by <b>model</b> conditions it set itself. All conditions are replaced at every call; a failed call is retried in a few minutes. There is no price-move trigger in code. Calls are counts for the current hour and the current UTC day.</p>
 <div class="scroll"><table id="quiet"></table></div></div>
 
 <div class="card"><h2>Trade history</h2>
@@ -47,7 +48,7 @@ Range <select id="scoremode"><option value="cur">Current run</option><option val
 <div class="scroll"><table id="trades"></table></div></div>
 
 <div class="card"><h2>Model calls</h2>
-<p class="sub">Everything here is for the <b>current run</b> only (since the program was started). <span id="day" style="display:none"></span></p>
+<p class="sub">Range <select id="crng"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option><option value="today">Today</option></select> · Today = the UTC day of the price feed (the API time zone), currently <b id="day"></b>. Both stocks combined.</p>
 <div class="scroll"><table id="calls"></table></div></div>
 
 <script>
@@ -139,7 +140,7 @@ function tables(){
     (rows.length?rows.map(t=>`<tr><td><i class="key" style="background:${color(t.agent)}"></i> ${esc(t.agent)}</td><td>${esc(t.symbol)}</td><td>${t.id}</td><td>${t.side}</td><td>${dt(t.entry_ts)}</td><td>${t.status==="open"?"open":dt(t.exit_ts)}</td><td>${px(t.entry)}</td><td>${px(t.target)}</td><td>${px(t.exit)}</td><td class="${cl(t.gross)}">${f1(t.gross)}</td><td class="${cl(t.net)}">${f1(t.net)}</td><td>${t.reason}</td><td class="l">${esc(t.setup)}</td><td class="l" title="${esc(t.thesis)}">${esc((t.thesis||"").slice(0,70))}</td></tr>`).join(""):"<tr><td>No trades yet.</td></tr>");
   $("day").textContent=Object.values(S.days||{})[0]||"";
   $("calls").innerHTML="<tr><th>Model</th><th>Calls</th><th>Failed</th><th>Long</th><th>Short</th><th>Close</th><th>Wait</th><th>Risk-gate rejected</th><th>Avg latency</th><th>Last called (UTC)</th><th class='l'>Last triggers</th><th class='l'>Last answer</th><th class='l'>Last error</th></tr>"+
-    A.map(a=>{const c=a.calls;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${c.calls}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l" title="${esc(c.last_answer)}">${esc((c.last_answer||"–").slice(0,60))}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`}).join("");
+    A.map(a=>{const c=a.calls[$("crng").value];return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${c.calls}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l" title="${esc(c.last_answer)}">${esc((c.last_answer||"–").slice(0,60))}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`}).join("");
 }
 function lastCalled(c){const t=c.last_called||c.last_bar;if(!t)return"–";const m=Math.max(0,Math.round((S.now-t)/60));
   return new Date(t*1000).toISOString().slice(11,19)+(c.last_called?"":" (bar)")+" · "+(m<1?"just now":m<120?m+" min ago":Math.round(m/60)+" h ago")}
@@ -158,7 +159,12 @@ function render(){
   candles();pnl();tables();
 }
 $("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
-["win","who","pnlmode","tw","scoremode","csym","tsym","tn","trange"].forEach(i=>$(i).onchange=()=>S&&render());
+["win","who","pnlmode","tw","scoremode","csym","tsym","tn","trange","crng"].forEach(i=>$(i).onchange=()=>S&&render());
 async function poll(){try{const r=await fetch("/api/state");if(!r.ok)throw new Error(r.status);S=await r.json();if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
+document.querySelectorAll(".card").forEach((c,k)=>{const h2=c.querySelector("h2");if(!h2)return;const key="min:"+h2.textContent.trim().slice(0,30);
+  const b=document.createElement("button");b.className="minbtn";b.title="Minimise / expand";
+  const set=m=>{c.classList.toggle("min",m);b.textContent=m?"+":"\u2212";try{localStorage.setItem(key,m?"1":"0")}catch(e){}};
+  let m=false;try{m=localStorage.getItem(key)==="1"}catch(e){}
+  b.onclick=()=>{set(!c.classList.contains("min"));if(S&&S.agents.length)render()};c.appendChild(b);set(m)});
 poll();setInterval(poll,10000);addEventListener("resize",()=>S&&S.agents.length&&render());
 </script></body></html>

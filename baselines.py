@@ -29,13 +29,13 @@ def random_entry(ctx, rng):
 def follow_move(ctx, rng=None):
     """Move mode only: trade in the direction of the move that woke the agent."""
     m = ctx.get("move_bps")
-    return None if not ctx.get("move_trigger") or m is None else ("long" if m > 0 else "short")
+    return None if not ctx.get("move_trigger") or m is None or abs(m) < 6 else ("long" if m > 0 else "short")
 
 
 def fade_move(ctx, rng=None):
     """Move mode only: trade against the move that woke the agent."""
     m = ctx.get("move_bps")
-    return None if not ctx.get("move_trigger") or m is None else ("short" if m > 0 else "long")
+    return None if not ctx.get("move_trigger") or m is None or abs(m) < 6 else ("short" if m > 0 else "long")
 
 
 BASELINES = {"always_wait": always_wait, "ema_rsi": ema_rsi_rule, "random": random_entry,

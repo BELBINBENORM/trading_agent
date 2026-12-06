@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from dotenv import load_dotenv
 load_dotenv()
 
-PROMPT_VERSION = "p3.1"
+PROMPT_VERSION = "p4.0"
 
 
 def _load_agents_from_env():
@@ -87,7 +87,8 @@ class Config:
     session_opens_utc: tuple = ("00:00", "07:00", "13:30")  # Asia, London, NY (approx)
     trigger_cooldown_min: int = 10         # min gap between ENTRY calls (reviews of open trades ignore it)
     max_triggers_per_day: int = 120        # call budget per model and symbol (UTC day)
-    # --- move-based triggers (trigger_mode="move"; "legacy" = the old stretch/vol/level/session events) ---
+    # --- call rules (trigger_mode="move": first call + the model's own wake conditions + safety; "legacy" = old events) ---
+    # move_* values below only feed the 10-minute move shown to the model as a fact; they no longer trigger calls
     trigger_mode: str = "move"
     move_window_min: int = 10              # code measures the move over the last N minutes
     move_lookback_min: int = 1440          # "normal move" = RMS of N-minute moves over this many minutes
@@ -104,6 +105,7 @@ class Config:
     wake_gap_min: int = 3                  # min minutes between calls when the model's own wake condition fires
     wake_expire_min: int = 240             # wake conditions the model sets expire after this long
     wake_max_conditions: int = 5
+    retry_min: int = 5                     # after a failed call (rate limit, bad answer) call the model again in N minutes
 
     # --- risk gate ---
     min_target_bps: float = 6.0            # target must be at least this far from price (about 2x the cost)

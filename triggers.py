@@ -134,35 +134,17 @@ class TriggerEngine:
                 keep.append(w)
         return hits, keep
 
-    def _cond_rows(self, ts, px, df, i, open_positions, move, thr, cool_left, ref):
-        """Every condition that can wake the model, with its current value: for the dashboard."""
+    def _cond_rows(self, ts, px, df, i, open_positions, blocked, ref):
+        """Every condition that can wake the model (safety + the model's own), with its current value."""
         cfg, rows = self.cfg, []
-        hour, day = ts.floor("h"), ts.date()
 
         def row(src, name, now, need, state):
             rows.append({"src": src, "name": name, "now": now, "need": need, "state": state})
 
-        if move is None:
-            row("code", f"price move in {cfg.move_window_min} min", "no data (feed gap or warm-up)", f">= {thr or '?'} bps", "waiting for data")
-        else:
-            met = abs(move) >= thr
-            if not met:
-                st = f"waiting: {thr - abs(move):.1f} bps short"
-            elif not self.armed:
-                st = f"met, waiting for the move to fade below {cfg.move_rearm_frac * thr:.0f} bps"
-            elif cool_left > 0:
-                st = f"met, cooldown {cool_left:.0f} min"
-            elif self.fired_hour.get(hour, 0) >= cfg.max_calls_per_hour:
-                st = "met, hourly call cap reached"
-            elif self.fired_today.get(day, 0) >= cfg.max_triggers_per_day:
-                st = "met, daily call budget used"
-            else:
-                st = "TRIGGER now"
-            row("code", f"price move in {cfg.move_window_min} min", f"{abs(move):.1f} bps", f">= {thr:.1f} bps", st)
         if cfg.heartbeat_min > 0:
             idle = (ts - ref).total_seconds() / 60
             row("safety", "no call for too long", f"{idle:.0f} min since last call", f">= {cfg.heartbeat_min} min",
-                "TRIGGER now" if idle >= cfg.heartbeat_min else f"waiting: {cfg.heartbeat_min - idle:.0f} min left")
+                "met" if idle >= cfg.heartbeat_min else f"waiting: {cfg.heartbeat_min - idle:.0f} min left")
         pos = {p["id"]: p for p in (open_positions or []) if p.get("entry_px") is not None}
         for w in self.wake:
             t, v = w["type"], w.get("value")
@@ -170,11 +152,11 @@ class TriggerEngine:
             if t in ("price_above", "price_below"):
                 gap = (v / px - 1) * 1e4
                 ok = px >= v if t == "price_above" else px <= v
-                row("model", nm, f"{px:,.2f}", f"{'>=' if t == 'price_above' else '<='} {v:,.2f}",
+                row(w.get("src", "model"), nm, f"{px:,.2f}", f"{'>=' if t == 'price_above' else '<='} {v:,.2f}",
                     "met" if ok else f"waiting: {abs(gap):.1f} bps away")
             elif t == "after_minutes":
                 left = (w["at"] - ts).total_seconds() / 60
-                row("model", nm, f"{max(left, 0):.0f} min left", f"{v:g} min after the call", "met" if left <= 0 else "waiting")
+                row(w.get("src", "model"), nm, f"{max(left, 0):.0f} min left", f"{v:g} min after the call", "met" if left <= 0 else "waiting")
             elif t == "move_bps":
                 k = int(w.get("window_min") or 10)
                 m = abs((px / float(df["close"].iloc[i - k]) - 1) * 1e4) if i >= k else 0.0
@@ -210,12 +192,19 @@ class TriggerEngine:
             exp = p.get("expected_min") or p["horizon_min"]
             n = self.rev.get(pid, {}).get("n", 0)
             tag = "" if n < cfg.review_max_per_position else " (review limit used)"
-            row("trade", f"trade {pid} going against you{tag}", f"{pnl:+.1f} bps", f"<= {-cfg.review_adverse_frac * stop_bps:.1f} bps",
+            row("safety", f"trade {pid} going against you{tag}", f"{pnl:+.1f} bps", f"<= {-cfg.review_adverse_frac * stop_bps:.1f} bps",
                 "met" if pnl <= -cfg.review_adverse_frac * stop_bps else "waiting")
-            row("trade", f"trade {pid} past its expected time{tag}", f"{age:.0f} min old", f">= {exp:.0f} min", "met" if age >= exp else f"waiting: {exp - age:.0f} min left")
+            row("safety", f"trade {pid} past its expected time{tag}", f"{age:.0f} min old", f">= {exp:.0f} min", "met" if age >= exp else f"waiting: {exp - age:.0f} min left")
+        if blocked:
+            for r in rows:
+                if r["state"] == "met" and r["src"] in ("model", "safety"):
+                    r["state"] = f"met, but {blocked}"
         return rows
 
     def _move_mode(self, df, i, ctx, open_positions):
+        """Calls come ONLY from: the first call, the model's own wake conditions, safety (maximum time without a
+        call, reviews of open trades). There is no code price-move trigger any more. The 10-minute move is still
+        measured and shown to the model as a fact (move_bps)."""
         cfg = self.cfg
         ts = df.index[i]
         px = float(df["close"].iloc[i])
@@ -225,59 +214,47 @@ class TriggerEngine:
         ctx["move_trigger"] = False
         if self.first_ts is None:
             self.first_ts = ts
-        notes, entry = [], []
-        thr = None
-        if move is not None:
-            thr = self._thr(sigma)
-            if not self.armed and abs(move) < cfg.move_rearm_frac * thr:
-                self.armed = True
-            if self.armed and abs(move) >= thr:
-                entry.append("move_up" if move > 0 else "move_down")
-                notes.append(f"price moved {move:+.1f} bps in {cfg.move_window_min} minutes (normal {sigma:.1f}, trigger level {thr:.1f})")
         ref = self.last_any if self.last_any is not None else self.first_ts
         reviews = self._reviews(ts, px, open_positions)
         wake_hits, wake_keep = ([], list(self.wake)) if not self.wake else self._wake_hits(ts, px, df, i, open_positions)
-        heartbeat = (not entry and not wake_hits and cfg.heartbeat_min > 0
-                     and (ts - ref).total_seconds() / 60 >= cfg.heartbeat_min)
+        heartbeat = (not wake_hits and cfg.heartbeat_min > 0 and (ts - ref).total_seconds() / 60 >= cfg.heartbeat_min)
         day, hour = ts.date(), ts.floor("h")
         used = self.fired_today.get(day, 0)
-        cool_left = 0.0 if self.last_fire is None else max(0.0, cfg.trigger_cooldown_min - (ts - self.last_fire).total_seconds() / 60)
-        self.status = dict(ts=str(ts), move=move, sigma=sigma, thr=thr, armed=self.armed,
-                           calls_hour=self.fired_hour.get(hour, 0), calls_day=used, cooldown_left_min=cool_left,
-                           open=len(open_positions or []),
-                           conditions=self._cond_rows(ts, px, df, i, open_positions, move, thr, cool_left, ref))
-        budget_ok = used < cfg.max_triggers_per_day and self.fired_hour.get(hour, 0) < cfg.max_calls_per_hour
-        if entry and (not budget_ok or cool_left > 0):
-            entry = []                                     # entry limits hit (the move may still be there later)
-            notes = []
-        gap_ok = self.last_any is None or (ts - self.last_any).total_seconds() / 60 >= cfg.wake_gap_min
-        if wake_hits and not (budget_ok and gap_ok):
+        gap_left = 0.0 if self.last_any is None else max(0.0, cfg.wake_gap_min - (ts - self.last_any).total_seconds() / 60)
+        blocked = None
+        if used >= cfg.max_triggers_per_day:
+            blocked = "daily call budget used"
+        elif self.fired_hour.get(hour, 0) >= cfg.max_calls_per_hour:
+            blocked = "hourly call cap reached"
+        elif gap_left > 0:
+            blocked = f"minimum gap between calls ({gap_left:.0f} min left)"
+        self.status = dict(ts=str(ts), move=move, sigma=sigma, calls_hour=self.fired_hour.get(hour, 0), calls_day=used,
+                           cooldown_left_min=gap_left, open=len(open_positions or []),
+                           conditions=self._cond_rows(ts, px, df, i, open_positions, blocked, ref))
+        if wake_hits and blocked:
             wake_keep += wake_hits                         # not now: keep them for a later bar
             wake_hits = []
-        if heartbeat and not budget_ok:
+        if heartbeat and blocked:
             heartbeat = False
         if reviews and used >= cfg.max_triggers_per_day + cfg.review_reserve_calls:
             reviews = []
-        if not entry and not reviews and not wake_hits and not heartbeat:
+        if not reviews and not wake_hits and not heartbeat:
             return []
-        names = list(entry)
-        if entry:
-            self.last_fire = ts
-            ctx["move_trigger"] = True
-            self.armed = False                             # needs the move to fade before it can fire again
+        names, notes = [], []
         for w in wake_hits:
             names.append(f"wake_{w['type']}")
             notes.append(f"you asked to be woken: {w['type']} {w.get('value')}" + (f" - your reason: {w['why']}" if w.get("why") else ""))
         if heartbeat:
             names.append("heartbeat")
-            notes.append(f"routine check: nothing woke you for {cfg.heartbeat_min} minutes")
+            notes.append(f"safety check: nothing woke you for {cfg.heartbeat_min} minutes")
         for kind, pid, note in reviews:
             self.rev[pid]["n"] += 1
             self.rev[pid]["last"] = ts
             names.append(f"{kind}_{pid}")
             notes.append(note)
-        if entry or wake_hits or heartbeat:
+        if wake_hits or heartbeat:
             self.fired_hour[hour] = self.fired_hour.get(hour, 0) + 1
+            ctx["move_trigger"] = True                     # baselines enter on the same call events
         self.fired_today[day] = used + 1
         self.last_any = ts
         self.wake[:] = wake_keep                           # fired conditions are consumed

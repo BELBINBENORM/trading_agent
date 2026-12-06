@@ -142,9 +142,11 @@ class ShadowRunner:
 
     def _store_wake(self, plan, ts, px):
         """the model's own wake-up conditions replace the old ones (only if its answer was valid)"""
-        if not plan.valid_json:
-            return
         exp = ts + pd.Timedelta(minutes=self.cfg.wake_expire_min)
+        if not plan.valid_json:        # failed call (rate limit, bad answer): old conditions are cleared too, retry soon
+            self.trig.wake[:] = [{"type": "after_minutes", "value": self.cfg.retry_min, "why": "retry after a failed call",
+                                  "src": "safety", "at": ts + pd.Timedelta(minutes=self.cfg.retry_min), "expires": exp}]
+            return
         new = []
         for w in plan.wake:
             if (w["type"] == "price_above" and w["value"] <= px) or (w["type"] == "price_below" and w["value"] >= px):

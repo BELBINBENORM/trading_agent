@@ -163,12 +163,8 @@ class Dashboard:
             runs.append(dict(run=run, trades=[_fix(t) for t in self._rows(p)], decisions=dec, base=base))
         return runs
 
-    def calls(self, name, run_id, model_id):
-        """everything about the model's calls in the CURRENT run only"""
-        rows = []
-        for p in self._paths(name, "decisions"):
-            if os.path.basename(p)[: -len("_decisions.jsonl")] == run_id:
-                rows = [r for r in self._rows(p) if not model_id or r.get("model_id") == model_id]
+    @staticmethod
+    def _summ(rows):
         acts = {"long": 0, "short": 0, "close": 0, "wait": 0}
         for r in rows:
             acts[r.get("action", "wait")] = acts.get(r.get("action", "wait"), 0) + 1
@@ -183,6 +179,21 @@ class Dashboard:
                     last_triggers=rows[-1].get("triggers") if rows else None,
                     last_answer=(rows[-1].get("thesis") or "")[:140] if rows else None,
                     last_error=(errs[-1].get("llm_error") or errs[-1].get("parse_error")) if errs else None)
+
+    def calls(self, name, run_id, model_id, day):
+        """the model's calls in three ranges: current run, overall (all runs of this model), today (UTC day of the
+        price feed, which is the time zone of the API data)"""
+        cur, allr, today = [], [], []
+        for p in self._paths(name, "decisions"):
+            dec = self._rows(p)
+            mine = [r for r in dec if not model_id or r.get("model_id") == model_id]
+            is_cur = os.path.basename(p)[: -len("_decisions.jsonl")] == run_id
+            if is_cur:
+                cur = mine
+            if is_cur or not self._is_stub(dec):
+                allr += mine
+                today += [r for r in mine if str(r.get("ts", ""))[:10] == day]
+        return {"cur": self._summ(cur), "all": self._summ(allr), "today": self._summ(today)}
 
 
 class Hub:
@@ -269,7 +280,8 @@ class Hub:
                                                        status="closed", run=p["run"]))
             tot_cur = sum(t["net_bps"] for x in cur_tr.values() for t in x)
             tot_all = sum(t["net_bps"] for x in all_tr.values() for t in x)
-            calls = _merge_calls([v.calls(name, r.run_id, r.cfg.model_id) for s, v, r in runners])
+            parts = [v.calls(name, r.run_id, r.cfg.model_id, out["days"].get(s, "")) for s, v, r in runners]
+            calls = {k: _merge_calls([p_[k] for p_ in parts]) for k in ("cur", "all", "today")}
             quiet = []
             for s, v, r in runners:
                 st = dict(getattr(r.trig, "status", {}) or {})
