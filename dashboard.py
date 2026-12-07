@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 import pandas as pd
 
+import store
+
 from report import _verdict, day_block_bootstrap, non_overlapping
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "index.html")
@@ -39,6 +41,10 @@ def _clean(o):
 
 def _ep(x):
     return int(pd.Timestamp(x).value // 10 ** 9)
+
+
+def read_rows(path):
+    return _read_jsonl(path)
 
 
 def _read_jsonl(path):
@@ -127,40 +133,38 @@ class Dashboard:
     def update(self, df):
         self.df = df
 
-    def _paths(self, name, kind="trades"):
-        pat = (rf"^\d{{8}}_\d{{6}}_{re.escape(name)}_{kind}\.jsonl$" if name != "single"
-               else rf"^\d{{8}}_\d{{6}}_{kind}\.jsonl$")
-        return sorted(p for p in glob.glob(os.path.join(self.cfg.log_dir, "*.jsonl"))
-                      if re.match(pat, os.path.basename(p)))
-
-    def _rows(self, path):
-        """jsonl rows, cached by (path, size) so a 10 s poll does not re-read unchanged files."""
+    def _rows(self, name, kind):
+        """all rows of the ONE file of this agent and kind (cached by file size)"""
+        path = store.path(self.cfg.log_dir, self.cfg.symbol, name, kind)
+        if not os.path.exists(path):
+            return []
         key = (path, os.path.getsize(path))
         if key not in self._cache:
-            self._cache[key] = _read_jsonl(path)
+            self._cache = {k: v for k, v in self._cache.items() if k[0] != path}
+            rows = {}
+            for r in read_rows(path):
+                rows.setdefault(str(r.get("section_id", "")), []).append(r)
+            self._cache[key] = rows
         return self._cache[key]
 
     @staticmethod
     def _is_stub(dec_rows):
         return bool(dec_rows) and str(dec_rows[0].get("model_id", "")).startswith("stub")
 
-    def past_runs(self, name, cur_run, model_id=None):
-        """earlier runs of this agent in log_dir (same model id only; offline stub runs are ignored)."""
+    def past_runs(self, name, cur_section, model_id=None):
+        """earlier runs (sections) of this agent: same model id only, offline stub runs are ignored"""
+        trades, decs, base = self._rows(name, "trades"), self._rows(name, "decisions"), self._rows(name, "baseline_trades")
         runs = []
-        for p in self._paths(name):
-            run = os.path.basename(p)[: -len("_trades.jsonl")]
-            if run == cur_run:
+        for sid in sorted(trades):
+            if sid == cur_section:
                 continue
-            dec_p = p.replace("_trades.jsonl", "_decisions.jsonl")
-            dec = self._rows(dec_p) if os.path.exists(dec_p) else []
+            dec = decs.get(sid, [])
             if self._is_stub(dec) or (model_id and dec and str(dec[0].get("model_id", "")) != model_id):
                 continue
-            base = {}
-            bp = p.replace("_trades.jsonl", "_baseline_trades.jsonl")
-            if os.path.exists(bp):
-                for row in self._rows(bp):
-                    base.setdefault(row.get("strategy", "?"), []).append(_fix(row))
-            runs.append(dict(run=run, trades=[_fix(t) for t in self._rows(p)], decisions=dec, base=base))
+            by = {}
+            for row in base.get(sid, []):
+                by.setdefault(row.get("strategy", "?"), []).append(_fix(row))
+            runs.append(dict(run=sid, trades=[_fix(t) for t in trades[sid]], decisions=dec, base=by))
         return runs
 
     @staticmethod
@@ -180,14 +184,13 @@ class Dashboard:
                     last_answer=(rows[-1].get("thesis") or "")[:140] if rows else None,
                     last_error=(errs[-1].get("llm_error") or errs[-1].get("parse_error")) if errs else None)
 
-    def calls(self, name, run_id, model_id, day):
+    def calls(self, name, cur_section, model_id, day):
         """the model's calls in three ranges: current run, overall (all runs of this model), today (UTC day of the
         price feed, which is the time zone of the API data)"""
         cur, allr, today = [], [], []
-        for p in self._paths(name, "decisions"):
-            dec = self._rows(p)
+        for sid, dec in self._rows(name, "decisions").items():
             mine = [r for r in dec if not model_id or r.get("model_id") == model_id]
-            is_cur = os.path.basename(p)[: -len("_decisions.jsonl")] == run_id
+            is_cur = sid == cur_section
             if is_cur:
                 cur = mine
             if is_cur or not self._is_stub(dec):
@@ -199,13 +202,27 @@ class Dashboard:
 class Hub:
     """One server, one page, all symbols."""
 
-    def __init__(self):
-        self.views, self.base_id = {}, ""
+    def __init__(self, started=None):
+        self.views, self.base_id, self.runners, self.log_dir = {}, "", {}, "logs"
         self._rep = {}
+        self.started = started or time.time()
 
-    def add(self, symbol, agents, cfg, base_id):
+    def add(self, symbol, agents, cfg, base_id, runner=None):
         self.views[symbol] = Dashboard(agents, cfg, base_id)
-        self.base_id = base_id
+        self.base_id, self.log_dir = base_id, cfg.log_dir
+        if runner is not None:
+            self.runners[symbol] = runner
+
+    def control(self, symbol, action):
+        r = self.runners.get(symbol)
+        if r is None or action not in ("start", "stop"):
+            return {"ok": False, "error": "unknown symbol or action"}
+        r.request(action)
+        return {"ok": True, "status": r.status()}
+
+    def _prev_seconds(self):
+        return sum(int(r.get("seconds") or 0) for r in read_rows(os.path.join(self.log_dir, "runs.jsonl"))
+                   if r.get("section_id") != self.base_id)
 
     def update(self, symbol, df):
         self.views[symbol].update(df)
@@ -217,9 +234,11 @@ class Hub:
         return c[1]
 
     def state(self, symbol=None):
-        views = self.views
-        out = dict(now=time.time(), run=self.base_id, symbols=list(views), agents=[], trades=[], trades_hist=[],
-                   bars={}, prices={}, last_bar={}, days={})
+        views = {symbol: self.views[symbol]} if symbol in self.views else self.views      # global Stock dropdown
+        out = dict(now=time.time(), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
+                   trades=[], trades_hist=[], bars={}, prices={}, last_bar={}, days={}, started=self.started,
+                   prev_seconds=self._prev_seconds(),
+                   controls={s: r.status() for s, r in self.runners.items()})
         for sym, v in views.items():
             df = v.df
             if df is None or not len(df):
@@ -244,7 +263,7 @@ class Hub:
                                                   entry=p["entry_raw"], exit=None, gross=None, target=p.get("target_px"),
                                                   net=p.get("unrealised_bps"), reason="open", status="open",
                                                   stop=p["stop_px"]))
-        names = list(next(iter(views.values())).agents) if views else []
+        names = list(dict.fromkeys(n for v in views.values() for n in v.agents))     # agents of any symbol, in order
         for name in names:
             runners = [(sym, v, v.agents[name]) for sym, v in views.items() if name in v.agents]
             if not runners:
@@ -253,7 +272,7 @@ class Hub:
             cur_tr = {s: list(r.agent_book.trades) for s, v, r in runners}
             cur_base = {s: {k: list(b.trades) for k, b in r.base_books.items() if k != "always_wait"} for s, v, r in runners}
             cur_dec = [d for s, v, r in runners for d in list(r.decisions)]
-            past = {s: v.past_runs(name, r.run_id, r.cfg.model_id) for s, v, r in runners}
+            past = {s: v.past_runs(name, r.section_id, r.cfg.model_id) for s, v, r in runners}
             all_tr = {s: [t for p in past[s] for t in p["trades"]] + cur_tr[s] for s in cur_tr}
             all_base = {}
             for s in cur_tr:
@@ -264,9 +283,9 @@ class Hub:
                         d[k] = list(lst) + d[k]
                 all_base[s] = d
             all_dec = [d for s in past for p in past[s] for d in p["decisions"]] + cur_dec
-            k1 = (name, "cur", tuple(len(x) for x in cur_tr.values()), len(cur_dec),
+            k1 = (name, "cur", tuple(cur_tr), tuple(len(x) for x in cur_tr.values()), len(cur_dec),
                   tuple(sum(len(b) for b in d.values()) for d in cur_base.values()))
-            k2 = (name, "all", tuple(len(x) for x in all_tr.values()), len(all_dec),
+            k2 = (name, "all", tuple(all_tr), tuple(len(x) for x in all_tr.values()), len(all_dec),
                   tuple(sum(len(b) for b in d.values()) for d in all_base.values()))
             rep = self._cached((k1[:2], k1), lambda: _combined_report(cur_tr, cur_base, cur_dec))
             rep_all = self._cached((k2[:2], k2), lambda: _combined_report(all_tr, all_base, all_dec))
@@ -278,15 +297,29 @@ class Hub:
                                                        entry=t.get("entry_raw"), exit=t.get("exit_raw"), gross=t.get("gross_bps"),
                                                        target=t.get("target_px"), net=t["net_bps"], reason=t.get("exit_reason"),
                                                        status="closed", run=p["run"]))
+            rep_by, all_by = {}, {}
+            for s, v, r in runners:                      # the same scores per stock (used when the Stock column is shown)
+                d_cur = list(r.decisions)
+                d_all = [x for p in past[s] for x in p["decisions"]] + d_cur
+                nb = lambda dd: sum(len(b) for b in dd.values())
+                a1 = self._cached(((name, s, "cur"), (len(cur_tr[s]), len(d_cur), nb(cur_base[s]))),
+                                  lambda s=s, d_cur=d_cur: _combined_report({s: cur_tr[s]}, {s: cur_base[s]}, d_cur))
+                a2 = self._cached(((name, s, "all"), (len(all_tr[s]), len(d_all), nb(all_base[s]))),
+                                  lambda s=s, d_all=d_all: _combined_report({s: all_tr[s]}, {s: all_base[s]}, d_all))
+                pick = lambda z: dict(agent=z["agent"], baselines=z["baselines"], verdict=z["verdict"], wait_rate=z["wait_rate"],
+                                      json_validity=z["json_validity"], decisions=z["decisions"])
+                rep_by[s] = dict(pick(a1), total=sum(t["net_bps"] for t in cur_tr[s]))
+                all_by[s] = dict(pick(a2), total=sum(t["net_bps"] for t in all_tr[s]), runs=len(past[s]) + 1)
             tot_cur = sum(t["net_bps"] for x in cur_tr.values() for t in x)
             tot_all = sum(t["net_bps"] for x in all_tr.values() for t in x)
-            parts = [v.calls(name, r.run_id, r.cfg.model_id, out["days"].get(s, "")) for s, v, r in runners]
+            parts = [v.calls(name, r.section_id, r.cfg.model_id, out["days"].get(s, "")) for s, v, r in runners]
             calls = {k: _merge_calls([p_[k] for p_ in parts]) for k in ("cur", "all", "today")}
             quiet = []
             for s, v, r in runners:
                 st = dict(getattr(r.trig, "status", {}) or {})
                 st.update(symbol=s, max_per_hour=r.cfg.max_calls_per_hour, max_per_day=r.cfg.max_triggers_per_day,
-                          mode=r.cfg.trigger_mode, window=r.cfg.move_window_min)
+                          mode=r.cfg.trigger_mode, window=r.cfg.move_window_min, agent_mode=getattr(r, "mode", "running"),
+                          cool_until=_ep(r.cool_until) if getattr(r, "cool_until", None) is not None else None)
                 quiet.append(st)
             out["agents"].append(dict(
                 name=name, model_id=r0.cfg.model_id, provider=r0.cfg.provider,
@@ -300,7 +333,8 @@ class Hub:
                 pnl_current=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for x in cur_tr.values() for t in x], key=lambda z: z[0]),
                 pnl_history=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for s in past for p in past[s] for t in p["trades"]],
                                    key=lambda z: z[0]),
-                calls=calls, quiet=quiet))
+                calls=calls, calls_by={runners[k][0]: parts[k] for k in range(len(runners))},
+                report_by=rep_by, overall_by=all_by, quiet=quiet))
         out["trades_hist"] = sorted(out["trades_hist"], key=lambda z: -z["exit_ts"])[:1000]
         return out
 
@@ -312,7 +346,9 @@ class Hub:
                 try:
                     path = self.path.split("?")[0]
                     if path == "/api/state":
-                        body = json.dumps(_clean(hub.state()), default=str, allow_nan=False).encode()
+                        from urllib.parse import parse_qs, urlparse
+                        sym = (parse_qs(urlparse(self.path).query).get("symbol") or [None])[0]
+                        body = json.dumps(_clean(hub.state(sym)), default=str, allow_nan=False).encode()
                         kind = "application/json"
                     elif path in ("/", "/index.html"):
                         body, kind = open(WEB, "rb").read(), "text/html; charset=utf-8"
@@ -323,6 +359,20 @@ class Hub:
                 self.send_response(200)
                 self.send_header("Content-Type", kind)
                 self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                try:
+                    if self.path.split("?")[0] != "/api/control":
+                        return self.send_error(404)
+                    n = int(self.headers.get("Content-Length") or 0)
+                    req = json.loads(self.rfile.read(n) or b"{}")
+                    body = json.dumps(hub.control(req.get("symbol"), req.get("action"))).encode()
+                except Exception as e:
+                    return self.send_error(500, str(e)[:200])
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(body)
 

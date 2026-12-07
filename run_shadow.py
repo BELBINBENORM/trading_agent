@@ -22,7 +22,8 @@ import pandas as pd
 import baselines as bl
 import shadow_scorer as sc
 from agent import decide
-from config import CFG, PROMPT_VERSION
+import store
+from config import AGENT_OPTS, CFG, PROMPT_VERSION
 from context import build_context
 from data import mt5_feed
 from journal import Journal
@@ -57,13 +58,17 @@ class ShadowRunner:
         self.cfg = cfg
         self.agent_name = agent_name
         base = run_id or time.strftime("%Y%m%d_%H%M%S")
-        # one agent = its own run id, so its journal, daily-loss file, trades and report are separate
+        self.section_id = base                       # the run: written into every row of every file
+        self.agent = agent_name or "single"
         self.run_id = f"{base}_{agent_name}" if agent_name else base
         self.client = client or make_client(cfg)
         self.executor = executor     # DemoExecutor or None (shadow only)
         os.makedirs(cfg.state_dir, exist_ok=True)
-        self.state = DailyState(cfg, os.path.join(cfg.state_dir, f"{self.run_id}_daily.json"))
-        self.journal = Journal(self.run_id, cfg)
+        # ONE file per symbol + agent for logs, state and reports; rows carry section_id
+        self.state = DailyState(cfg, store.path(cfg.state_dir, cfg.symbol, self.agent, "state", "json"), section_id=base)
+        self.journal = Journal(self.run_id, cfg, section_id=base, symbol=cfg.symbol, agent=self.agent)
+        # user Start / Stop: running | stopping (winding down open trades) | stopped | cooling (start requested, waiting)
+        self.mode, self.cool_until, self.cool_min, self._cmd = "running", None, None, None
         self.trig = TriggerEngine(cfg)
         self.agent_book = Book()
         self.base_books = {k: Book() for k in bl.BASELINES}
@@ -91,6 +96,17 @@ class ShadowRunner:
                 "daily_loss_left_bps": round(self.cfg.daily_loss_limit_bps + s["realised_bps"], 1),
                 "trading_halted": s["halted"], "cooldown_until": s["cooldown_until"],
                 "spread_bps": ctx["spread_bps"], "max_spread_bps": self.cfg.max_spread_bps}
+
+    def _losses(self):
+        """this agent's own last N losing trades on this stock (from its single trades file, so it survives restarts)"""
+        n = self.cfg.loss_history_n
+        if n <= 0:
+            return []
+        rows = [r for r in store.read_rows(self.journal.trades_path) if (r.get("net_bps") or 0) < 0][-n:]
+        rd = lambda v: None if v is None else round(float(v), 2)
+        return [{"side": r.get("side"), "opened": str(r.get("entry_ts"))[5:16], "entry": rd(r.get("entry_raw")),
+                 "target": rd(r.get("target_px")), "exit": rd(r.get("exit_raw")), "result_bps": round(float(r["net_bps"]), 1),
+                 "ended_by": r.get("exit_reason"), "why_opened": (r.get("thesis") or "")[:120]} for r in rows]
 
     def _log_review(self, p, ts, action, why):
         p.setdefault("reviews", []).append({"at": str(ts)[5:16], "model": self.cfg.model_id, "action": action,
@@ -140,12 +156,13 @@ class ShadowRunner:
                     p["stop_px"] = ns
                     p["stop_bps"] = abs(ns / p["entry_px"] - 1) * 1e4
 
-    def _store_wake(self, plan, ts, px):
+    def _store_wake(self, plan, ts, px, hard=False):
         """the model's own wake-up conditions replace the old ones (only if its answer was valid)"""
         exp = ts + pd.Timedelta(minutes=self.cfg.wake_expire_min)
         if not plan.valid_json:        # failed call (rate limit, bad answer): old conditions are cleared too, retry soon
-            self.trig.wake[:] = [{"type": "after_minutes", "value": self.cfg.retry_min, "why": "retry after a failed call",
-                                  "src": "safety", "at": ts + pd.Timedelta(minutes=self.cfg.retry_min), "expires": exp}]
+            m = self.cfg.retry_hard_min if hard else self.cfg.retry_min
+            self.trig.wake[:] = [{"type": "after_minutes", "value": m, "why": "retry after a failed call", "retry": True,
+                                  "src": "safety", "at": ts + pd.Timedelta(minutes=m), "expires": exp}]
             return
         new = []
         for w in plan.wake:
@@ -159,6 +176,107 @@ class ShadowRunner:
             new.append({"type": "after_minutes", "value": plan.next_check_min, "why": "next check you asked for",
                         "at": ts + pd.Timedelta(minutes=plan.next_check_min), "expires": exp})
         self.trig.wake[:] = new
+
+    # ------------------------------------------------------------------ user Start / Stop
+    def _resume(self):
+        self.mode, self.cool_until, self.cool_min = "running", None, None
+        self.trig.first_done = False                 # a fresh first call, without any condition
+        self.trig.wake[:] = []
+
+    def handle_command(self, df, i):
+        """Start / Stop pressed on the dashboard (runs on the main thread)."""
+        cmd, self._cmd = self._cmd, None
+        if cmd == "stop" and self.mode in ("running", "cooling"):
+            self.trig.wake[:] = []
+            if self.mode == "cooling" or not self.agent_book.open:
+                self.mode = "stopped"                # nothing open: just stop calling this model
+                return
+            self.mode = "stopping"                   # open trades: ask the model how to end them
+            ts = df.index[i]
+            ctx = build_context(df, i, self.agent_book.open, self.cfg)
+            ctx["call_notes"] = ["the user pressed STOP: no new trades; end the open trades and give a cooling time"]
+            self._run_call(df, i, ctx, ["user_stop"])
+        elif cmd == "start":
+            if self.mode == "stopping":
+                self.mode = "running"                # stop cancelled
+            elif self.mode == "stopped":
+                if self.cool_until is not None and df.index[i] < self.cool_until:
+                    self.mode = "cooling"            # resumes by itself when the cooling time is over
+                else:
+                    self._resume()
+
+    # ------------------------------------------------------------------ one call to the model
+    @staticmethod
+    def _retryable(err):
+        return bool(err) and not str(err).startswith(("http_401", "http_402", "http_403", "http_429", "missing_api_key"))
+
+    def _log_call(self, ts, names, plan, meta, results, ctx, attempt):
+        prim = plan.primary()
+        pr = next(((d2, ok, why) for d2, ok, why in results if d2.action == prim.action), (prim, True, None))
+        act = "wait" if prim.action == "hold" else prim.action
+        self.journal.log_decision({"ts": ts, "called_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+                                   "triggers": names, "attempt": attempt, "action": act, "valid_json": plan.valid_json,
+                                   "confidence": prim.confidence, "thesis": prim.thesis, "target_price": prim.target_price,
+                                   "expected_minutes": prim.horizon_min, "invalidation_price": prim.invalidation_price,
+                                   "gate_approved": pr[1], "gate_reason": pr[2], "parse_error": plan.error,
+                                   "decisions": [{"action": d2.action, "position_id": d2.position_id, "approved": ok,
+                                                  "gate": why} for d2, ok, why in results],
+                                   "wake_when": [{k: str(v) if k in ("expires", "at") else v for k, v in w.items()}
+                                                 for w in self.trig.wake],
+                                   "next_check_min": plan.next_check_min, "cooldown_min": plan.cooldown_min, **meta,
+                                   "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"]})
+        self.decisions.append({"action": act, "valid_json": plan.valid_json, "latency_s": meta["latency_s"],
+                               "gate_reason": pr[2] if act in ("long", "short") else None})
+
+    def _run_call(self, df, i, ctx, names):
+        ts = df.index[i]
+        for p in self.agent_book.open:   # live positions get fresh marks and a price path for the prompt
+            if p["entry_px"] is not None:
+                sc.mark(p, ctx["price"], ts)
+                self._path(df, i, p)
+        stopping = self.mode == "stopping"
+        attempt = 0
+        while True:                      # a failed call is repeated at once (no waiting), a few times
+            attempt += 1
+            plan, meta = decide(self.client, ctx, self.agent_book.open, names, symbol=self.cfg.symbol,
+                                wake=self.trig.wake, limits=self._limits(ctx), stop_request=stopping,
+                                losses=self._losses())
+            if plan.valid_json or attempt > self.cfg.retry_now or not self._retryable(plan.error):
+                break
+            self._log_call(ts, names, plan, meta, [], ctx, attempt)
+        self.meta.update({k: meta[k] for k in ("model_id", "prompt_version")})
+        results = []
+        for d in plan.decisions:
+            if self.mode != "running" and d.action in ("long", "short"):
+                results.append((d, False, "user_stop"))          # no new trades while stopping / stopped
+                continue
+            approved, reason, d2, sb = gate(d, ctx, self.agent_book.open, self.state, ts, self.cfg)
+            self._apply(d2, sb, approved, ctx, ts, names)
+            results.append((d2, approved, reason))
+        decided = {d2.position_id for d2, _, _ in results if d2.position_id}
+        for n in names:                                   # review calls where the model said nothing about the trade
+            for p in self.agent_book.open:
+                if n.endswith(f"_{p['id']}") and not n.startswith("move_") and p["id"] not in decided:
+                    self._log_review(p, ts, "hold", "(no comment)")
+                    p["reviewed"] = True
+                    p["next_check_at"] = None
+        if stopping and plan.cooldown_min is not None:
+            self.cool_min = plan.cooldown_min
+        self._store_wake(plan, ts, ctx["price"], hard=not self._retryable(plan.error) and plan.error != "http_429")
+        self._log_call(ts, names, plan, meta, results, ctx, attempt)
+        if self.mode != "running" or "user_stop" in names:
+            return
+        # baselines on the same call event
+        for k, fn in bl.BASELINES.items():
+            side = fn(ctx, self.rng)
+            b = self.base_books[k]
+            if side is None or ctx["spread_bps"] > self.cfg.max_spread_bps:
+                continue
+            if len(b.open) >= self.cfg.max_open_positions or any(p["side"] != side for p in b.open):
+                continue
+            self.pid += 1
+            b.open.append(sc.new_position(f"B{self.pid}", side, ctx["price"], bl.BASELINE_STOP_BPS,
+                                          bl.BASELINE_HORIZON_MIN, k, names[0], ts, self.cfg))
 
     def step(self, df, i):
         """Process closed bar i: settle positions on it, then maybe wake the agent."""
@@ -175,65 +293,35 @@ class ShadowRunner:
         for k, b in self.variant_books.items():
             for t in b.advance(ts, bar):
                 self.journal.log_baseline(k, t)
-        # 2) decisions as of this bar's close
+        if self._cmd:
+            self.handle_command(df, i)
+        # 2) user Start / Stop states
+        if self.mode == "cooling" and self.cool_until is not None and ts >= self.cool_until:
+            self._resume()
+        if self.mode in ("stopped", "cooling"):
+            return
+        if self.mode == "stopping" and not self.agent_book.open:      # every trade is closed: now stopped
+            self.mode = "stopped"
+            self.cool_until = ts + pd.Timedelta(minutes=self.cool_min if self.cool_min is not None else self.cfg.stop_cooldown_min)
+            return
+        # 3) decisions as of this bar's close
         ctx = build_context(df, i, self.agent_book.open, self.cfg)
         names = self.trig.check(df, i, ctx, self.agent_book.open)
-        if not names:
-            return
-        for p in self.agent_book.open:   # live positions get fresh marks and a price path for the prompt
-            if p["entry_px"] is not None:
-                sc.mark(p, ctx["price"], ts)
-                self._path(df, i, p)
-        plan, meta = decide(self.client, ctx, self.agent_book.open, names, symbol=self.cfg.symbol,
-                            wake=self.trig.wake, limits=self._limits(ctx))
-        self.meta.update({k: meta[k] for k in ("model_id", "prompt_version")})
-        results = []
-        for d in plan.decisions:
-            approved, reason, d2, sb = gate(d, ctx, self.agent_book.open, self.state, ts, self.cfg)
-            self._apply(d2, sb, approved, ctx, ts, names)
-            results.append((d2, approved, reason))
-        decided = {d2.position_id for d2, _, _ in results if d2.position_id}
-        for n in names:                                   # review calls where the model said nothing about the trade
-            for p in self.agent_book.open:
-                if n.endswith(f"_{p['id']}") and not n.startswith("move_") and p["id"] not in decided:
-                    self._log_review(p, ts, "hold", "(no comment)")
-                    p["reviewed"] = True
-                    p["next_check_at"] = None
-        self._store_wake(plan, ts, ctx["price"])
-        prim = plan.primary()
-        pr = next(((d2, ok, why) for d2, ok, why in results if d2.action == prim.action), (prim, True, None))
-        act = "wait" if prim.action == "hold" else prim.action
-        self.journal.log_decision({"ts": ts, "called_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
-                                   "triggers": names, "action": act, "valid_json": plan.valid_json,
-                                   "confidence": prim.confidence, "thesis": prim.thesis, "target_price": prim.target_price,
-                                   "expected_minutes": prim.horizon_min, "invalidation_price": prim.invalidation_price,
-                                   "gate_approved": pr[1], "gate_reason": pr[2], "parse_error": plan.error,
-                                   "decisions": [{"action": d2.action, "position_id": d2.position_id, "approved": ok,
-                                                  "gate": why} for d2, ok, why in results],
-                                   "wake_when": [{k: str(v) if k in ("expires", "at") else v for k, v in w.items()}
-                                                 for w in self.trig.wake],
-                                   "next_check_min": plan.next_check_min, **meta,
-                                   "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"]})
-        self.decisions.append({"action": act, "valid_json": plan.valid_json, "latency_s": meta["latency_s"],
-                               "gate_reason": pr[2] if act in ("long", "short") else None})
-        # 3) baselines on the same trigger event
-        for k, fn in bl.BASELINES.items():
-            side = fn(ctx, self.rng)
-            b = self.base_books[k]
-            if side is None or ctx["spread_bps"] > self.cfg.max_spread_bps:
-                continue
-            if len(b.open) >= self.cfg.max_open_positions or any(p["side"] != side for p in b.open):
-                continue
-            self.pid += 1
-            b.open.append(sc.new_position(f"B{self.pid}", side, ctx["price"], bl.BASELINE_STOP_BPS,
-                                          bl.BASELINE_HORIZON_MIN, k, names[0], ts, self.cfg))
+        if names:
+            self._run_call(df, i, ctx, names)
 
     def finish(self):
         rep = build_report(self.run_id, self.agent_book.trades,
                            {k: b.trades for k, b in self.base_books.items() if k != "always_wait"},
                            self.decisions, self.meta, self.cfg,
                            variant_trades={k: b.trades for k, b in self.variant_books.items()})
-        return rep, write_report(rep, self.cfg.report_dir)
+        return rep, write_report(rep, self.cfg.report_dir, symbol=self.cfg.symbol, agent=self.agent, section_id=self.section_id)
+
+
+def agent_roster(cfg, names=None):
+    """agents that trade this symbol: AGENTn_STOCK in .env limits an agent to one symbol (default: all symbols)"""
+    return [a for a in cfg.agents if (not names or a[0] in names)
+            and AGENT_OPTS.get(a[0], {}).get("stock") in (None, "", cfg.symbol)]
 
 
 class MultiShadowRunner:
@@ -244,8 +332,8 @@ class MultiShadowRunner:
     def __init__(self, cfg=CFG, run_id=None, names=None, provider=None, model=None, executors=None):
         self.cfg = cfg
         self.base_id = run_id or time.strftime("%Y%m%d_%H%M%S")
-        roster = [a for a in cfg.agents if not names or a[0] in names]
-        if names and len(roster) != len(names):
+        roster = agent_roster(cfg, names)
+        if names and any(n not in [a[0] for a in cfg.agents] for n in names):
             raise ValueError(f"unknown agent in {names}; known: {[a[0] for a in cfg.agents]}")
         self.agents = {}
         for idx, (name, prov, mid) in enumerate(roster):
@@ -253,6 +341,31 @@ class MultiShadowRunner:
                         magic=cfg.magic + idx)
             ex = (executors or {}).get(name)
             self.agents[name] = ShadowRunner(c, self.base_id, executor=ex, agent_name=name)
+
+    # ---- dashboard Start / Stop for this symbol (the HTTP thread only sets a flag; the main thread acts on it)
+    def request(self, action):
+        if action not in ("start", "stop"):
+            return
+        for r in self.agents.values():
+            r._cmd = action
+
+    def handle_commands(self, df):
+        for name, r in self.agents.items():
+            if r._cmd:
+                try:
+                    r.handle_command(df, len(df) - 1)
+                except Exception as e:
+                    print(f"[{name}] command error: {type(e).__name__}: {e}")
+
+    def status(self):
+        modes = {n: r.mode for n, r in self.agents.items()}
+        vals = set(modes.values())
+        state = ("stopping" if "stopping" in vals else "running" if "running" in vals
+                 else "cooling" if "cooling" in vals else "stopped")
+        cool = [r.cool_until for r in self.agents.values() if r.cool_until is not None]
+        return {"state": state, "agents": modes, "open": sum(len(r.agent_book.open) for r in self.agents.values()),
+                "cool_until": int(max(cool).value // 10 ** 9) if cool else None,
+                "pending": any(r._cmd for r in self.agents.values())}
 
     def step(self, df, i):
         for name, r in self.agents.items():      # sequential: MT5 calls are not thread-safe
@@ -271,9 +384,9 @@ class MultiShadowRunner:
                         f"[{_n(a['ci95_lo'])}, {_n(a['ci95_hi'])}] | {_n(a['win_rate'])} | {_n(a['worst_day_bps'])} | "
                         f"{_n(rep['json_validity'])} | {rep['verdict'].split(':')[0]} |")
         os.makedirs(self.cfg.report_dir, exist_ok=True)
-        lp = os.path.join(self.cfg.report_dir, f"{self.base_id}_leaderboard.md")
+        lp = os.path.join(self.cfg.report_dir, f"{store.safe(self.cfg.symbol.lower())}_leaderboard.md")   # one file per symbol
         with open(lp, "w", encoding="utf-8") as f:
-            f.write("\n".join([f"# Leaderboard {self.base_id}", "",
+            f.write("\n".join([f"# Leaderboard {self.cfg.symbol} (run {self.base_id})", "",
                                "Each agent traded its own book (non-overlapping trades, net of cost).", "",
                                "| Agent | Model | Trades | Mean net bps | 95% day-block CI | Win rate | Worst day | JSON valid | Verdict |",
                                "|---|---|---|---|---|---|---|---|---|", *rows, "",
@@ -294,13 +407,12 @@ def load(args, cfg=CFG):
 
 
 def symbol_cfg(base, symbol, settings):
-    """config for one symbol: own log/report folders, own block of magic numbers (5 agents = 5 consecutive)."""
-    import re, zlib
+    """config for one symbol: own block of magic numbers (5+ agents = consecutive numbers). Logs, state and reports
+    share the same folders: the symbol is part of every file name."""
+    import zlib
     c = base
-    if symbol != CFG.symbol:                       # BTC keeps the old folders so earlier history still shows
-        safe = re.sub(r"[^A-Za-z0-9]+", "_", symbol).strip("_")
-        c = replace(c, log_dir=os.path.join(base.log_dir, safe), report_dir=os.path.join(base.report_dir, safe),
-                    magic=base.magic + 5 * (1 + zlib.crc32(symbol.encode()) % 1000))
+    if symbol != CFG.symbol:
+        c = replace(c, magic=base.magic + 5 * (1 + zlib.crc32(symbol.encode()) % 1000))
     cost, stretch = settings.get(symbol, (None, None))
     c = replace(c, symbol=symbol)
     if cost:
@@ -358,26 +470,34 @@ def main():
             ex = None
             if a.execute_demo:
                 from executor import DemoExecutor
-                ex = DemoExecutor(cfg, rid); executors = {"single": ex}
+                ex = DemoExecutor(cfg, rid, agent="single", section_id=rid); executors = {"single": ex}
             r = ShadowRunner(cfg, run_id=rid, executor=ex)
         else:
             if a.execute_demo:                  # one executor per agent AND symbol, each with its own magic number
                 from executor import DemoExecutor
-                roster = [x for x in cfg.agents if not names or x[0] in names]
-                for idx, (name, _, _) in enumerate(roster):
-                    executors[name] = DemoExecutor(replace(cfg, magic=cfg.magic + idx), f"{rid}_{name}")
+                for idx, (name, _, _) in enumerate(agent_roster(cfg, names)):
+                    executors[name] = DemoExecutor(replace(cfg, magic=cfg.magic + idx), f"{rid}_{name}", agent=name, section_id=rid)
             r = MultiShadowRunner(cfg, rid, names=names, provider=a.provider, model=a.model, executors=executors)
         df = load(a, cfg)
         markets[sym] = dict(cfg=cfg, r=r, df=df, last=df.index[-1], executors=executors)
         print(f"[{sym}] agents={'single' if a.single else list(r.agents)} | cost {cfg.round_trip_cost_bps} bps | "
               f"stretch {cfg.stretch_bps} bps | hedge={'ON' if cfg.hedge_enabled else 'off'} | "
               f"demo orders={'ON' if executors else 'off (shadow only)'}")
+    runs_file = os.path.join(base.log_dir, "runs.jsonl")      # when this run started and how long it has been running
+    t_start = time.time()
+
+    def save_run():
+        store.upsert(runs_file, rid, {"started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t_start)),
+                                      "ended": time.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": int(time.time() - t_start),
+                                      "symbols": list(markets)})
+    save_run()
     hub = None
     if a.dashboard:
         from dashboard import Hub
-        hub = Hub()
+        hub = Hub(started=t_start)
         for sym, m in markets.items():
-            hub.add(sym, m["r"].agents if not a.single else {"single": m["r"]}, m["cfg"], rid)
+            hub.add(sym, m["r"].agents if not a.single else {"single": m["r"]}, m["cfg"], rid,
+                    runner=None if a.single else m["r"])
             hub.update(sym, m["df"])
         hub.start(a.port)
     if a.live:
@@ -385,7 +505,11 @@ def main():
         last_report = time.time()
         try:
             while True:
-                time.sleep(20)
+                for _ in range(20):                      # poll MT5 every 20 s, but react to Start / Stop at once
+                    time.sleep(1)
+                    for m in markets.values():
+                        if not a.single and any(r._cmd for r in m["r"].agents.values()):
+                            m["r"].handle_commands(m["df"])
                 for sym, m in markets.items():
                     try:
                         df = mt5_feed.from_mt5(WARMUP + 200, symbol=sym)
@@ -400,14 +524,18 @@ def main():
                                 print(f"[{sym}] step error: {type(e).__name__}: {e}")
                             m["last"] = df.index[i]
                     m["df"] = df
+                    if not a.single:
+                        m["r"].handle_commands(df)          # dashboard Start / Stop
                     if hub:
                         hub.update(sym, df)
+                save_run()
                 if time.time() - last_report > 3600:
                     for m in markets.values(): m["r"].finish()
                     last_report = time.time()
         except KeyboardInterrupt:
             pass
         finally:
+            save_run()
             for sym, m in markets.items():
                 for ex in m["executors"].values():
                     ex.close_all("shutdown")

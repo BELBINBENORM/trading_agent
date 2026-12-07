@@ -43,6 +43,10 @@ class StubClient(LLMClient):
             facts = json.loads(user.split("FACTS_JSON:")[1].split("\nOPEN_POSITIONS")[0])
             opens = json.loads(user.split("OPEN_POSITIONS:")[1].split("\nWAKE_CONDITIONS_YOU_SET")[0])
             px, dev = facts["price"], facts["stretch_bps_ema100"]
+            if "USER_REQUEST:" in user:      # the user pressed Stop: close everything, cooling time 10 minutes
+                text = json.dumps({"trades": [{"position_id": p["id"], "action": "close", "thesis": "user stop"} for p in opens],
+                                   "new_trade": {"action": "none"}, "wake_when": [], "next_check_min": 0, "cooldown_min": 10})
+                return LLMResult(text, self.model_id, time.time() - t0)
             out = {"trades": [{"position_id": p["id"], "action": "hold", "thesis": "plan unchanged"} for p in opens],
                    "new_trade": {"action": "none"}, "next_check_min": 30,
                    "wake_when": [{"type": "price_above", "value": px * 1.002, "why": "breakout up"},
@@ -57,6 +61,11 @@ class StubClient(LLMClient):
         except Exception:  # pragma: no cover
             text = "not json"
         return LLMResult(text, self.model_id, time.time() - t0)
+
+
+def _env(cfg: Config, name: str) -> str:
+    """per-symbol key first (BTCUSD#_GROQ_API_KEY, GOLD24-7.i#_GROQ_API_KEY ...), then the plain one (GROQ_API_KEY)"""
+    return os.getenv(f"{cfg.symbol}_{name}") or os.getenv(name, "")
 
 
 def _opts(cfg: Config) -> dict:
@@ -92,9 +101,9 @@ class OpenAICompatClient(LLMClient):
     def __init__(self, cfg: Config):
         self.cfg = cfg
         o = _opts(cfg)
-        acct = o.get("account_id") or os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
+        acct = o.get("account_id") or _env(cfg, "CLOUDFLARE_ACCOUNT_ID")
         self.url = (o.get("base_url") or self.URLS[cfg.provider]).format(acct=acct)
-        self.key = o.get("api_key") or os.getenv(self.KEYS[cfg.provider], "")
+        self.key = o.get("api_key") or _env(cfg, self.KEYS[cfg.provider])
         if not self.url or (cfg.provider == "cloudflare" and not acct):
             self.key = ""        # reported as missing_api_key
         self.min_gap = o.get("min_gap_s")
@@ -146,7 +155,7 @@ class AnthropicClient(LLMClient):
         self.cfg = cfg
         o = _opts(cfg)
         self.url = o.get("base_url") or "https://api.anthropic.com/v1/messages"
-        self.key = o.get("api_key") or os.getenv("ANTHROPIC_API_KEY", "")
+        self.key = o.get("api_key") or _env(cfg, "ANTHROPIC_API_KEY")
         self.min_gap = o.get("min_gap_s", 1.0)
         self._last = 0.0
 
@@ -224,7 +233,7 @@ class ForecastClient(LLMClient):
         self._last = 0.0
 
     def _key(self, env_name):
-        return _opts(self.cfg).get("api_key") or os.getenv(env_name, "")
+        return _opts(self.cfg).get("api_key") or _env(self.cfg, env_name)
 
     def keys_ok(self) -> bool:
         raise NotImplementedError
@@ -267,7 +276,7 @@ class ClairicClient(ForecastClient):
     STEPS, STEP_MIN = 12, 5
 
     def keys_ok(self):
-        return bool(self._key("CLOUDFLARE_API_TOKEN") and (_opts(self.cfg).get("account_id") or os.getenv("CLOUDFLARE_ACCOUNT_ID")))
+        return bool(self._key("CLOUDFLARE_API_TOKEN") and (_opts(self.cfg).get("account_id") or _env(self.cfg, "CLOUDFLARE_ACCOUNT_ID")))
 
     def forecast(self, facts, summary):
         b = self.BOUND
@@ -276,7 +285,7 @@ class ClairicClient(ForecastClient):
             "instructions": f"BTCUSD price change in basis points from the current price at the end of each of the "
                             f"next {self.STEPS} steps of {self.STEP_MIN} minutes. Step 1 is {self.STEP_MIN} minutes "
                             f"ahead, the last step is {self.STEPS * self.STEP_MIN} minutes ahead."}}}
-        acct = _opts(self.cfg).get("account_id") or os.environ["CLOUDFLARE_ACCOUNT_ID"]
+        acct = _opts(self.cfg).get("account_id") or _env(self.cfg, "CLOUDFLARE_ACCOUNT_ID")
         url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{self.cfg.model_id}"
         r = requests.post(url, headers={"Authorization": f"Bearer {self._key('CLOUDFLARE_API_TOKEN')}"},
                           json=payload, timeout=self.cfg.llm_timeout_s)

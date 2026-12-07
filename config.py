@@ -4,7 +4,25 @@ from dataclasses import dataclass, field
 from dotenv import load_dotenv
 load_dotenv()
 
-PROMPT_VERSION = "p4.0"
+
+def _load_symbol_env():
+    """python-dotenv cannot read keys that contain '#' (BTCUSD#_GROQ_API_KEY): read those lines ourselves."""
+    try:
+        for line in open(".env", encoding="utf-8"):
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            if "#" in k:
+                os.environ.setdefault(k, v.strip().strip("\"'"))
+    except OSError:
+        pass
+
+
+_load_symbol_env()
+
+PROMPT_VERSION = "p4.1"
 
 
 def _load_agents_from_env():
@@ -20,7 +38,7 @@ def _load_agents_from_env():
         if not prov or g("ENABLED", "1").lower() in ("0", "false", "no", "off"):
             continue
         name = g("NAME") or _re.sub(r"[^A-Za-z0-9._-]+", "-", model.split("/")[-1] or prov).strip("-")
-        o = {"api_key": g("API_KEY"), "base_url": g("BASE_URL"), "account_id": g("ACCOUNT_ID")}
+        o = {"api_key": g("API_KEY"), "base_url": g("BASE_URL"), "account_id": g("ACCOUNT_ID"), "stock": g("STOCK")}
         if g("MIN_GAP_S"):
             o["min_gap_s"] = float(g("MIN_GAP_S"))
         if g("EXTRA_JSON"):
@@ -56,7 +74,7 @@ class Config:
     # BTC values are the measured ones. The GOLD numbers are PLACEHOLDERS: set gold's real spread and a trigger
     # that fits its (lower) volatility before trusting any result.
     symbols: tuple = (("BTCUSD#", 2.9, 20.0), ("GOLD24-7.i#", 3.0, 8.0))
-    default_symbols: tuple = ("BTCUSD#",)     # traded when --symbols is not given (gold: --symbols "BTCUSD#,GOLD24-7.i#")
+    default_symbols: tuple = ("BTCUSD#", "GOLD24-7.i#")   # traded when --symbols is not given
     # --- multi-agent: each agent = one model, its own book, journal, daily-loss file, magic number ---
     # (name, provider, model_id). providers: groq | cloudflare (chat), clairic | gemini (forecast models)
     agents: tuple = _AGENTS               # from AGENT1_.. in .env (see .env.example), else the 5 defaults
@@ -105,7 +123,11 @@ class Config:
     wake_gap_min: int = 3                  # min minutes between calls when the model's own wake condition fires
     wake_expire_min: int = 240             # wake conditions the model sets expire after this long
     wake_max_conditions: int = 5
-    retry_min: int = 5                     # after a failed call (rate limit, bad answer) call the model again in N minutes
+    loss_history_n: int = 5                # the model's own last N losing trades (same stock) are sent with every call; 0 = off
+    retry_now: int = 2                     # a failed call (bad answer, timeout, server error) is repeated at once, up to N times
+    retry_min: int = 1                     # still failing: call again on the next bar (1 min); not limited by gap or hourly cap
+    retry_hard_min: int = 5                # key / credit errors (401, 402, 403): retrying at once is pointless, wait N minutes
+    stop_cooldown_min: int = 15            # default cooling time after a user Stop when the model gives none
 
     # --- risk gate ---
     min_target_bps: float = 6.0            # target must be at least this far from price (about 2x the cost)

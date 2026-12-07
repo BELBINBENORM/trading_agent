@@ -2,8 +2,8 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trading Agents</title>
 <style>
-:root{--bg:#f6f6f5;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e8e8e6;--up:#00a37a;--dn:#e0443f;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#8a6cf0}
-@media (prefers-color-scheme:dark){:root{--bg:#101010;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#2c2c2c;--up:#2bc79a;--dn:#ef6a65;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#9b86f5}}
+:root{--bg:#f6f6f5;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e8e8e6;--up:#00a37a;--dn:#e0443f;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#8a6cf0;--hl:#eaf0fa}
+@media (prefers-color-scheme:dark){:root{--bg:#101010;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#2c2c2c;--up:#2bc79a;--dn:#ef6a65;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#9b86f5;--hl:#222c3b}}
 *{box-sizing:border-box}body{margin:0 auto;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;padding:16px;max-width:1280px}
 h1{font-size:19px;margin:0}h2{font-size:15px;margin:0 0 4px}.sub{color:var(--ink2);margin:0 0 8px}
 .card{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:14px;margin-top:12px;position:relative}
@@ -18,10 +18,23 @@ th,td{text-align:right;padding:5px 8px;border-bottom:1px solid var(--grid);white
 td.l,th.l{text-align:left}.pos{color:var(--up)}.neg{color:var(--dn)}
 select{font:inherit;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:3px 6px}
 .card.min>*:not(h2):not(.minbtn){display:none}.card h2{padding-right:34px}.minbtn{position:absolute;top:10px;right:12px;width:26px;height:26px;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);cursor:pointer;font:600 16px/1 system-ui}
+.bar{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:6px 0 2px}.bar .t b{font-variant-numeric:tabular-nums}
+.ctl{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:5px 10px}
+.ctl button{font:inherit;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);padding:3px 10px;cursor:pointer}
+.ctl button:disabled{opacity:.35;cursor:default}.ctl .go{border-color:var(--up);color:var(--up)}.ctl .halt{border-color:var(--dn);color:var(--dn)}
+.chip{font-size:11px;font-weight:600;border-radius:999px;padding:2px 8px;border:1px solid var(--grid);color:var(--ink2)}
+.chip.run{color:var(--up);border-color:var(--up)}.chip.stp{color:var(--dn);border-color:var(--dn)}.chip.mid{color:#b9770e;border-color:#b9770e}
+tr.first td{background:var(--hl);border-top:2px solid var(--ink2)}
+.colbtn{position:absolute;top:10px;right:46px;height:26px;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);cursor:pointer;font:12px system-ui;padding:0 8px}
+.colmenu{display:none;position:absolute;top:40px;right:46px;z-index:5;background:var(--surface);border:1px solid var(--grid);border-radius:8px;padding:8px 10px;box-shadow:0 4px 14px #0003;max-height:320px;overflow:auto}
+.colmenu.open{display:block}.colmenu label{display:block;white-space:nowrap;font-size:12px;padding:1px 0;cursor:pointer}
+.card.min .colbtn,.card.min .colmenu{display:none}
 .verdict{font-size:12px;color:var(--ink2);white-space:normal;max-width:360px;text-align:left}
 </style></head><body>
 <h1>Trading agents <span id="sym" class="sub"></span></h1>
 <p class="sub" id="status">Loading…</p>
+<div class="bar"><span class="t">Current run: <b id="tcur">–</b></span><span class="t">Overall running time: <b id="tall">–</b></span></div>
+<div class="bar" id="ctl"></div>
 <div class="tiles" id="tiles"></div>
 
 <div class="card"><h2>Candles (1 minute) with each model's trades</h2>
@@ -39,8 +52,8 @@ Stock <select id="csym"></select> Model <select id="who"></select></p>
 Range <select id="scoremode"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option></select></p>
 <div class="scroll"><table id="score"></table></div></div>
 
-<div class="card"><h2>Why quiet? Trigger status per model and stock</h2>
-<p class="sub">The first call after start is made without any condition. After that a model is called only by <b>safety</b> (maximum time without a call, and reviews of open trades) or by <b>model</b> conditions it set itself. All conditions are replaced at every call; a failed call is retried in a few minutes. There is no price-move trigger in code. Calls are counts for the current hour and the current UTC day.</p>
+<div class="card"><h2>Trigger status (per model and stock)</h2>
+<p class="sub">The first call after start is made without any condition. After that a model is called only by <b>safety</b> (maximum time without a call, and reviews of open trades) or by <b>model</b> conditions it set itself. All conditions are replaced at every call; a failed call is retried in a few minutes. There is no price-move trigger in code. Calls are counts for the current hour and the current UTC day. The first row of every model is highlighted. After a user Stop the model is not called until you press Start.</p>
 <div class="scroll"><table id="quiet"></table></div></div>
 
 <div class="card"><h2>Trade history</h2>
@@ -53,7 +66,7 @@ Range <select id="scoremode"><option value="cur">Current run</option><option val
 
 <script>
 const $=id=>document.getElementById(id),css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-let S=null,hidden=new Set();
+let S=null,hidden=new Set(),GSYM="";
 const names=()=>S.agents.map(a=>a.name),color=n=>{const i=names().indexOf(n);return i<0?css("--ink"):css("--s"+(i%6+1))};
 const hm=t=>new Date(t*1000).toISOString().slice(11,16),dt=t=>t?new Date(t*1000).toISOString().slice(5,16).replace("T"," "):"–";
 const f1=v=>v==null||Number.isNaN(v)?"–":v.toFixed(1),f2=v=>v==null||Number.isNaN(v)?"–":v.toFixed(2),pc=v=>v==null||Number.isNaN(v)?"–":Math.round(v*100)+"%";
@@ -125,25 +138,53 @@ function tables(){
     ["Closed trades",A.reduce((s,a)=>s+a.current.n,0),"current run"],
     ["Total net (all models)",f1(tot)+" bps","current run"],["Best model",best&&best.current.n?best.name:"–",best&&best.current.n?f1(best.current.total)+" bps":""]]
     .map(([k,v,s])=>`<div class="tile"><span>${k}</span><b style="${String(v).length>12?"font-size:15px":""}">${v}</b><span>${s}</span></div>`).join("");
-  const scoreTable=(get,extra)=>"<tr><th>Model</th>"+(extra?"<th>Runs</th>":"")+"<th>Trades</th><th>Non-overlap</th><th>Mean net bps</th><th>95% interval</th><th>t-stat</th><th>Win rate</th><th>Total bps</th><th>Worst day</th><th>Max DD</th><th>EMA/RSI base</th><th>Random base</th><th>Wait rate</th><th>JSON ok</th><th class='l'>Verdict</th></tr>"+
-    A.map(a=>{const r=get(a),g=r.agent,b=r.baselines,tot=extra?r.total:a.current.total;return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td>${extra?`<td>${r.runs}</td>`:""}<td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("");
+  const scoreTable=(get,extra)=>{const H=["Model","Stock",...(extra?["Runs"]:[]),"Trades","Non-overlap","Mean net bps","95% interval","t-stat","Win rate","Total bps","Worst day","Max DD","EMA/RSI base","Random base","Wait rate","JSON ok","Verdict"];
+    const byStock=colOn("score",H,"Stock"),src=a=>extra?a.overall_by:a.report_by;
+    const rows=byStock?A.flatMap(a=>Object.keys(src(a)||{}).map(s=>({a,stock:s,r:src(a)[s]}))):A.map(a=>({a,stock:"all stocks",r:get(a)}));
+    return"<tr>"+H.map(x=>x==="Verdict"?"<th class='l'>Verdict</th>":"<th>"+x+"</th>").join("")+"</tr>"+rows.map(({a,stock,r})=>{const g=r.agent,b=r.baselines,tot=(extra||byStock)?r.total:a.current.total;
+      return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(stock)}</td>${extra?`<td>${r.runs}</td>`:""}<td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("")};
   const all=$("scoremode").value==="all";
   $("score").innerHTML=all?scoreTable(a=>a.overall,true):scoreTable(a=>a.report,false);
-  $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th class='l'>Condition</th><th class='l'>Now</th><th class='l'>Needs</th><th class='l'>Status</th><th>Calls this hour</th><th>Calls today</th><th>Cooldown left</th><th>Open trades</th></tr>"+
-    A.flatMap(a=>(a.quiet||[]).flatMap(q=>{const cs=q.conditions&&q.conditions.length?q.conditions:[{src:"code",name:q.mode==="legacy"?"legacy triggers (stretch / volatility / levels / session)":"waiting for data",now:"–",need:"–",state:"–"}];
+  $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th class='l'>Condition by</th><th class='l'>Condition</th><th class='l'>Now</th><th class='l'>Needs</th><th class='l'>Status</th><th>Calls this hour</th><th>Calls today</th><th>Open trades</th></tr>"+
+    A.flatMap(a=>(a.quiet||[]).flatMap(q=>{const cs=q.agent_mode&&q.agent_mode!=="running"?[{src:"user",name:"user "+q.agent_mode,now:q.agent_mode==="cooling"&&q.cool_until?"cooling until "+hm(q.cool_until)+" UTC":"–",need:"press Start",state:q.agent_mode}]:q.conditions&&q.conditions.length?q.conditions:[{src:"code",name:q.mode==="legacy"?"legacy triggers (stretch / volatility / levels / session)":"waiting for data",now:"–",need:"–",state:"–"}];
       return cs.map((c,k)=>{const first=k===0,st=c.state||"";const hot=/^(TRIGGER|met)/.test(st);
-        return`<tr>${first?`<td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td>`:"<td></td><td></td>"}<td class="l"><b>${esc(c.src)}</b> · ${esc(c.name)}</td><td class="l">${esc(c.now)}</td><td class="l">${esc(c.need)}</td><td class="l ${hot?"pos":""}">${esc(st)}</td>${first?`<td>${q.calls_hour??"–"}</td><td>${q.calls_day??"–"}</td><td>${q.cooldown_left_min!=null?q.cooldown_left_min.toFixed(0)+" min":"–"}</td><td>${q.open??"–"}</td>`:"<td></td><td></td><td></td><td></td>"}</tr>`})})).join("");
+        return`<tr class="${first?"first":""}">${first?`<td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td>`:"<td></td><td></td>"}<td class="l">${esc(c.src)}</td><td class="l">${esc(c.name)}</td><td class="l">${esc(c.now)}</td><td class="l">${esc(c.need)}</td><td class="l ${hot?"pos":""}">${esc(st)}</td>${first?`<td>${q.calls_hour??"–"}</td><td>${q.calls_day??"–"}</td><td>${q.open??"–"}</td>`:"<td></td><td></td><td></td>"}</tr>`})})).join("");
   const w=$("tw").value,ts=$("tsym").value,nr=+$("tn").value;
   const src=$("trange").value==="all"?S.trades.concat(S.trades_hist||[]):S.trades;
   const rows=src.filter(t=>(w==="all"||t.agent===w)&&(ts==="all"||t.symbol===ts)).sort((a,b)=>(b.exit_ts||1e12)-(a.exit_ts||1e12)).slice(0,nr);
   $("trades").innerHTML="<tr><th>Model</th><th>Stock</th><th>ID</th><th>Side</th><th>Entry (UTC)</th><th>Exit (UTC)</th><th>Entry px</th><th>Target</th><th>Exit px</th><th>Gross bps</th><th>Net bps</th><th>Reason</th><th class='l'>Setup</th><th class='l'>Thesis</th></tr>"+
     (rows.length?rows.map(t=>`<tr><td><i class="key" style="background:${color(t.agent)}"></i> ${esc(t.agent)}</td><td>${esc(t.symbol)}</td><td>${t.id}</td><td>${t.side}</td><td>${dt(t.entry_ts)}</td><td>${t.status==="open"?"open":dt(t.exit_ts)}</td><td>${px(t.entry)}</td><td>${px(t.target)}</td><td>${px(t.exit)}</td><td class="${cl(t.gross)}">${f1(t.gross)}</td><td class="${cl(t.net)}">${f1(t.net)}</td><td>${t.reason}</td><td class="l">${esc(t.setup)}</td><td class="l" title="${esc(t.thesis)}">${esc((t.thesis||"").slice(0,70))}</td></tr>`).join(""):"<tr><td>No trades yet.</td></tr>");
   $("day").textContent=Object.values(S.days||{})[0]||"";
-  $("calls").innerHTML="<tr><th>Model</th><th>Calls</th><th>Failed</th><th>Long</th><th>Short</th><th>Close</th><th>Wait</th><th>Risk-gate rejected</th><th>Avg latency</th><th>Last called (UTC)</th><th class='l'>Last triggers</th><th class='l'>Last answer</th><th class='l'>Last error</th></tr>"+
-    A.map(a=>{const c=a.calls[$("crng").value];return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${c.calls}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l" title="${esc(c.last_answer)}">${esc((c.last_answer||"–").slice(0,60))}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`}).join("");
+  const CH=["Model","Stock","Calls","Failed","Long","Short","Close","Wait","Risk-gate rejected","Avg latency","Last called (UTC)","Last triggers","Last answer","Last error"],rg=$("crng").value,cByStock=colOn("calls",CH,"Stock");
+  const crow=cByStock?A.flatMap(a=>Object.keys(a.calls_by||{}).map(s=>({a,stock:s,c:a.calls_by[s][rg]}))):A.map(a=>({a,stock:"all stocks",c:a.calls[rg]}));
+  $("calls").innerHTML="<tr>"+CH.map(x=>["Last triggers","Last answer","Last error"].includes(x)?"<th class='l'>"+x+"</th>":"<th>"+x+"</th>").join("")+"</tr>"+
+    crow.map(({a,stock,c})=>`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(stock)}</td><td>${c.calls}</td><td class="${c.failed?"neg":""}">${c.failed}</td><td>${c.acts.long}</td><td>${c.acts.short}</td><td>${c.acts.close}</td><td>${c.acts.wait}</td><td>${c.gate_rejected}</td><td>${c.avg_latency==null?"–":c.avg_latency.toFixed(1)+" s"}</td><td>${lastCalled(c)}</td><td class="l">${esc((c.last_triggers||[]).join(", ")||"–")}</td><td class="l" title="${esc(c.last_answer)}">${esc((c.last_answer||"–").slice(0,60))}</td><td class="l">${esc(c.last_error||"–")}</td></tr>`).join("");
 }
 function lastCalled(c){const t=c.last_called||c.last_bar;if(!t)return"–";const m=Math.max(0,Math.round((S.now-t)/60));
   return new Date(t*1000).toISOString().slice(11,19)+(c.last_called?"":" (bar)")+" · "+(m<1?"just now":m<120?m+" min ago":Math.round(m/60)+" h ago")}
+const fmtDur=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),x=s%60,p=n=>String(n).padStart(2,"0");return(d?d+"d ":"")+p(h)+":"+p(m)+":"+p(x)};
+function tick(){if(!S||!S.started)return;const cur=Date.now()/1000-S.started;$("tcur").textContent=fmtDur(cur);$("tall").textContent=fmtDur(cur+(S.prev_seconds||0))}
+setInterval(tick,1000);
+function renderCtl(){const c=S.controls||{};$("ctl").innerHTML=Object.keys(c).map(sym=>{const st=c[sym],s=st.state;
+  const chip=s==="running"?'<span class="chip run">RUNNING</span>':s==="stopping"?`<span class="chip mid">STOPPING · ${st.open} open trade(s)</span>`:s==="cooling"?`<span class="chip mid">COOLING until ${st.cool_until?hm(st.cool_until)+" UTC":"…"}</span>`:'<span class="chip stp">STOPPED</span>';
+  return`<span class="ctl"><b>${esc(sym)}</b> ${chip}${st.pending?' <i class="sub">(working…)</i>':""}<button class="go" data-a="start" data-s="${esc(sym)}" ${s==="running"?"disabled":""}>${s==="stopping"?"Cancel stop":"Start"}</button><button class="halt" data-a="stop" data-s="${esc(sym)}" ${s==="stopped"||s==="stopping"?"disabled":""}>Stop</button></span>`}).join("")}
+$("ctl").onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)return;const sym=b.dataset.s,a=b.dataset.a;
+  if(a==="stop"&&!confirm("Stop "+sym+"?\nModels with open trades are asked how to end them (stop point, cooling time). Models with no open trade are no longer called."))return;
+  b.disabled=true;try{await fetch("/api/control",{method:"POST",body:JSON.stringify({symbol:sym,action:a})})}catch(err){}poll()};
+// ---- column chooser for every table (checkbox list in column order) ----
+function colKey(id){return"cols:"+id}
+function colOn(id,hdr,name){try{const st=JSON.parse(localStorage.getItem(colKey(id))||"{}");return st.sig!==hdr.join("|")||!(st.off||[]).includes(hdr.indexOf(name))}catch(e){return true}}
+function applyCols(id){const t=$(id);if(!t||!t.rows.length)return;const hdr=[...t.rows[0].cells].map(c=>c.textContent.trim()),sig=hdr.join("|");
+  let st={};try{st=JSON.parse(localStorage.getItem(colKey(id))||"{}")}catch(e){}
+  if(st.sig!==sig)st={sig,off:[]};
+  const card=t.closest(".card");let menu=card.querySelector('.colmenu[data-t="'+id+'"]');
+  if(!menu){const b=document.createElement("button");b.className="colbtn";b.textContent="Columns";card.appendChild(b);
+    menu=document.createElement("div");menu.className="colmenu";menu.dataset.t=id;card.appendChild(menu);b.onclick=()=>menu.classList.toggle("open");}
+  if(menu.dataset.sig!==sig){menu.dataset.sig=sig;menu.innerHTML=hdr.map((h,k)=>`<label><input type="checkbox" data-k="${k}" ${st.off.includes(k)?"":"checked"}> ${esc(h||"(first column)")}</label>`).join("");
+    menu.onchange=e=>{const k=+e.target.dataset.k;let s2={};try{s2=JSON.parse(localStorage.getItem(colKey(id))||"{}")}catch(x){}if(s2.sig!==sig)s2={sig,off:[]};
+      s2.off=e.target.checked?s2.off.filter(x=>x!==k):[...s2.off,k];try{localStorage.setItem(colKey(id),JSON.stringify(s2))}catch(x){}applyCols(id);if(S)render()}}
+  [...t.rows].forEach(r=>[...r.cells].forEach((c,k)=>{c.style.display=st.off.includes(k)?"none":""}))}
+function applyAllCols(){["score","quiet","trades","calls"].forEach(applyCols)}
 function fillSelects(){const cur=["who","tw","csym","tsym"].map(i=>$(i).value),key=names().join()+"|"+S.symbols.join();
   if($("who").dataset.n===key)return;
   const mo=['<option value="all">All models</option>',...names().map(n=>`<option>${esc(n)}</option>`)].join("");
@@ -156,7 +197,7 @@ function render(){
   $("legend").innerHTML=names().map(n=>`<button class="${hidden.has(n)?"off":""}" data-n="${esc(n)}"><i class="key" style="background:${color(n)}"></i>${esc(n)}</button>`).join("");
   $("sym").textContent=S.symbols.join(" + ")+" · run "+S.run;
   $("status").textContent="Updated "+new Date().toLocaleTimeString()+" · refreshes every 10 s · shadow/demo only, not financial advice";
-  candles();pnl();tables();
+  renderCtl();candles();pnl();tables();applyAllCols();tick();
 }
 $("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
 ["win","who","pnlmode","tw","scoremode","csym","tsym","tn","trange","crng"].forEach(i=>$(i).onchange=()=>S&&render());

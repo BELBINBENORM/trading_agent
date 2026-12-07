@@ -3,24 +3,39 @@ import json
 import os
 from collections import defaultdict
 
+import store
 from config import CFG
 
 
 class Journal:
-    def __init__(self, run_id: str, cfg=CFG):
+    def __init__(self, run_id: str, cfg=CFG, section_id=None, symbol=None, agent=None):
+        """section_id given: single-file mode (one file per symbol+agent, rows carry section_id).
+        Without it: the old one-file-per-run naming."""
         os.makedirs(cfg.log_dir, exist_ok=True)
-        self.decisions_path = os.path.join(cfg.log_dir, f"{run_id}_decisions.jsonl")
-        self.trades_path = os.path.join(cfg.log_dir, f"{run_id}_trades.jsonl")
+        self.section_id, self.symbol, self.agent = section_id, symbol, agent
+        if section_id is not None:
+            self.decisions_path = store.path(cfg.log_dir, symbol, agent, "decisions")
+            self.trades_path = store.path(cfg.log_dir, symbol, agent, "trades")
+            self.baseline_path = store.path(cfg.log_dir, symbol, agent, "baseline_trades")
+        else:
+            self.decisions_path = os.path.join(cfg.log_dir, f"{run_id}_decisions.jsonl")
+            self.trades_path = os.path.join(cfg.log_dir, f"{run_id}_trades.jsonl")
+            self.baseline_path = os.path.join(cfg.log_dir, f"{run_id}_baseline_trades.jsonl")
         self.trades = []
 
+    def _w(self, path, row):
+        if self.section_id is not None:
+            store.append(path, self.section_id, self.symbol, self.agent, row)
+        else:
+            with open(path, "a") as f:
+                f.write(json.dumps(row, default=str) + "\n")
+
     def log_decision(self, row: dict):
-        with open(self.decisions_path, "a") as f:
-            f.write(json.dumps(row, default=str) + "\n")
+        self._w(self.decisions_path, row)
 
     def log_trade(self, row: dict):
         self.trades.append(row)
-        with open(self.trades_path, "a") as f:
-            f.write(json.dumps(row, default=str) + "\n")
+        self._w(self.trades_path, row)
 
     def recent(self, n=20):
         return self.trades[-n:]
@@ -34,6 +49,4 @@ class Journal:
                 for k, v in g.items()}
 
     def log_baseline(self, strategy: str, row: dict):
-        path = os.path.join(os.path.dirname(self.trades_path), os.path.basename(self.trades_path).replace("_trades", "_baseline_trades"))
-        with open(path, "a") as f:
-            f.write(json.dumps({"strategy": strategy, **row}, default=str) + "\n")
+        self._w(self.baseline_path, {"strategy": strategy, **row})

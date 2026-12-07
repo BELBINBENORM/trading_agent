@@ -4,6 +4,8 @@ import os
 import numpy as np
 import pandas as pd
 
+import store
+
 
 def non_overlapping(trades):
     out, last_exit = [], None
@@ -90,10 +92,17 @@ def _f(x):
     return "n/a" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{x:.2f}"
 
 
-def write_report(rep, report_dir):
+def write_report(rep, report_dir, symbol=None, agent=None, section_id=None):
+    """section_id given: ONE report file per symbol+agent (a row per run, replaced when the run reports again)
+    plus the latest readable .md. Otherwise the old one-file-per-run naming."""
     os.makedirs(report_dir, exist_ok=True)
-    jp = os.path.join(report_dir, f"{rep['run_id']}.json")
-    json.dump(rep, open(jp, "w"), indent=2, default=str)
+    single = section_id is not None
+    if single:
+        jp = store.path(report_dir, symbol, agent, "report")
+        store.upsert(jp, section_id, {"symbol": symbol, "agent": agent, **rep})
+    else:
+        jp = os.path.join(report_dir, f"{rep['run_id']}.json")
+        json.dump(rep, open(jp, "w"), indent=2, default=str)
     a = rep["agent"]
     lines = [f"# Shadow run {rep['run_id']}", "",
              f"Model `{rep['model_id']}` · prompt `{rep['prompt_version']}` · cost assumption {rep['round_trip_cost_bps']} bps RT", "",
@@ -115,7 +124,7 @@ def write_report(rep, report_dir):
                          f"[{_f(v.get('ci95_lo'))}, {_f(v.get('ci95_hi'))}] | {_f(v.get('t_stat'))} | {_f(v.get('win_rate'))} |")
     lines += ["", f"Worst day {_f(a['worst_day_bps'])} bps · max drawdown {_f(a['max_drawdown_bps'])} bps · win rate {_f(a['win_rate'])}",
               "", "_Demo/shadow only. Not financial advice. Small samples cannot show a 2–3 bps edge (SE ≈ 4 bps at 150 trades)._"]
-    mp = os.path.join(report_dir, f"{rep['run_id']}.md")
+    mp = store.path(report_dir, symbol, agent, "report", "md") if single else os.path.join(report_dir, f"{rep['run_id']}.md")
     with open(mp, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     return jp, mp

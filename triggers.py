@@ -232,8 +232,9 @@ class TriggerEngine:
                            cooldown_left_min=gap_left, open=len(open_positions or []),
                            conditions=self._cond_rows(ts, px, df, i, open_positions, blocked, ref))
         if wake_hits and blocked:
-            wake_keep += wake_hits                         # not now: keep them for a later bar
-            wake_hits = []
+            forced = [w for w in wake_hits if w.get("retry") and used < cfg.max_triggers_per_day + cfg.review_reserve_calls]
+            wake_keep += [w for w in wake_hits if w not in forced]      # not now: keep them for a later bar
+            wake_hits = forced                                           # a retry after a failed call never waits
         if heartbeat and blocked:
             heartbeat = False
         if reviews and used >= cfg.max_triggers_per_day + cfg.review_reserve_calls:

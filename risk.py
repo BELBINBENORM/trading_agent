@@ -13,8 +13,9 @@ from config import CFG
 class DailyState:
     """Persisted to a file so the daily loss limit survives restarts."""
 
-    def __init__(self, cfg=CFG, path=None):
+    def __init__(self, cfg=CFG, path=None, section_id=None):
         self.cfg = cfg
+        self.section_id = section_id
         os.makedirs(cfg.state_dir, exist_ok=True)
         self.path = path or os.path.join(cfg.state_dir, "daily_state.json")
         self.s = {"day": None, "realised_bps": 0.0, "consec_losses": 0, "cooldown_until": None, "halted": False}
@@ -25,6 +26,8 @@ class DailyState:
                 pass
 
     def _save(self):
+        if self.section_id is not None:
+            self.s["section_id"] = self.section_id
         json.dump(self.s, open(self.path, "w"))
 
     def roll(self, ts):

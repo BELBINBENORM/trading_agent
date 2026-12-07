@@ -16,6 +16,7 @@ import json
 import os
 import time
 
+import store
 from config import CFG
 
 
@@ -24,14 +25,19 @@ class ExecutorError(RuntimeError):
 
 
 class DemoExecutor:
-    def __init__(self, cfg=CFG, run_id="run", mt5_module=None):
+    def __init__(self, cfg=CFG, run_id="run", mt5_module=None, agent=None, section_id=None):
         self.cfg = cfg
+        self.agent, self.section_id = agent, section_id
         if mt5_module is None:
             import MetaTrader5 as mt5_module  # type: ignore  (Windows only)
         self.mt5 = mt5_module
         os.makedirs(cfg.log_dir, exist_ok=True)
-        self.orders_path = os.path.join(cfg.log_dir, f"{run_id}_demo_orders.jsonl")
-        self.trades_path = os.path.join(cfg.log_dir, f"{run_id}_demo_trades.jsonl")
+        if section_id is not None:      # single-file mode: one file per symbol + agent, rows carry section_id
+            self.orders_path = store.path(cfg.log_dir, cfg.symbol, agent, "demo_orders")
+            self.trades_path = store.path(cfg.log_dir, cfg.symbol, agent, "demo_trades")
+        else:
+            self.orders_path = os.path.join(cfg.log_dir, f"{run_id}_demo_orders.jsonl")
+            self.trades_path = os.path.join(cfg.log_dir, f"{run_id}_demo_trades.jsonl")
         self.tickets = {}      # agent position id -> MT5 position ticket
         self.settled = set()
         self.results = []      # realised demo trades
@@ -45,6 +51,8 @@ class DemoExecutor:
 
     def _log(self, path, row):
         row = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), **row}
+        if self.section_id is not None:
+            return store.append(path, self.section_id, self.cfg.symbol, self.agent, row)
         with open(path, "a") as f:
             f.write(json.dumps(row, default=str) + "\n")
 
