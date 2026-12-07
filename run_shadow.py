@@ -25,6 +25,7 @@ from agent import decide
 import store
 from config import AGENT_OPTS, CFG, PROMPT_VERSION
 from context import build_context
+from health import Health
 from data import mt5_feed
 from journal import Journal
 from llm_client import make_client
@@ -33,22 +34,27 @@ from risk import DailyState, gate
 from triggers import TriggerEngine
 
 WARMUP = 1500
+DIAG = ("raw", "http_body", "finish_reason", "retry_after_s")     # logged for every INVALID call
 
 
 class Book:
     """Open positions + closed trades for one strategy."""
     def __init__(self):
         self.open, self.trades = [], []
+        self.tightened = []          # open positions whose stop was tightened by the trailing rule on the last bar
 
     def advance(self, ts, bar):
-        still = []
+        still, self.tightened = [], []
         for p in self.open:
+            before = p["stop_px"]
             t = sc.advance(p, ts, bar)
             if t:
                 self.trades.append(t)
                 yield t
             else:
                 still.append(p)
+                if p["stop_by"] == "trail" and p["stop_px"] != before:
+                    self.tightened.append(p)
         self.open = still
 
 
@@ -73,7 +79,12 @@ class ShadowRunner:
         self.agent_book = Book()
         self.base_books = {k: Book() for k in bl.BASELINES}
         self.variant_stops = {f"agent_stop{int(b)}": b for b in cfg.variant_stops_bps}
-        self.variant_books = {k: Book() for k in self.variant_stops}   # same decisions, wider fixed stops
+        self.variant_trails = {f"trail{int(round(l * 100))}": l for l in cfg.trail_variants}
+        # same agent decisions replayed: wider fixed stops (agent_stopNN) and trailing stops (trailNN: agent's own stop + trail)
+        self.variant_books = {k: Book() for k in (*self.variant_stops, *self.variant_trails)}
+        self.closed_pending = []                 # trades closed by code that still need their closed_<id> call
+        self.retry_seq, self._stop_pending, self._retry_delay_s = 0, False, None
+        self.health = Health(cfg)
         self.rng = np.random.default_rng(cfg.shadow_seed)
         self.decisions, self.pid, self.meta = [], 0, {"model_id": cfg.model_id, "prompt_version": PROMPT_VERSION}
 
@@ -119,13 +130,19 @@ class ShadowRunner:
         if approved and d2.action in ("long", "short"):
             self.pid += 1
             pos = sc.new_position(f"P{self.pid}", d2.action, px, sb, self.cfg.max_hold_min, d2.thesis, names[0], ts,
-                                  self.cfg, target_px=d2.target_price, expected_min=d2.horizon_min, next_check_at=nxt)
+                                  self.cfg, target_px=d2.target_price, expected_min=d2.horizon_min, next_check_at=nxt,
+                                  trail_lock=self.cfg.trail_live_lock)      # None = the real book does not trail
             pos["reviews"] = []
+            raw = abs(d2.invalidation_price / px - 1) * 1e4 if d2.invalidation_price > 0 else None
+            src = "model" if raw is not None and self.cfg.min_stop_bps <= raw <= self.cfg.max_stop_bps else "code"   # code = gate clamped it
+            pos["stop_src"] = src
             self.agent_book.open.append(pos)
-            for k, vb in self.variant_books.items():     # shadow-only mirror with a wider stop
-                vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, px, self.variant_stops[k],
+            for k, vb in self.variant_books.items():     # shadow-only mirrors: wider stop, or the agent's stop + trailing
+                vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, px, self.variant_stops.get(k, sb),
                                                self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
-                                               target_px=d2.target_price, expected_min=d2.horizon_min))
+                                               target_px=d2.target_price, expected_min=d2.horizon_min,
+                                               trail_lock=self.variant_trails.get(k),
+                                               stop_src="code" if k in self.variant_stops else src))
             if self.executor:
                 self.executor.open(pos["id"], d2.action, sb)
             return
@@ -154,15 +171,16 @@ class ShadowRunner:
                 # the stop may only TIGHTEN: closer to price than now, still on the losing side of price
                 if ns > 0 and sgn * (ns - p["stop_px"]) > 0 and sgn * (px - ns) > 0:
                     p["stop_px"] = ns
+                    p["stop_by"], p["stop_src"] = "stop", "model"
                     p["stop_bps"] = abs(ns / p["entry_px"] - 1) * 1e4
 
-    def _store_wake(self, plan, ts, px, hard=False):
+    def _store_wake(self, plan, ts, px, delay_s=None):
         """the model's own wake-up conditions replace the old ones (only if its answer was valid)"""
         exp = ts + pd.Timedelta(minutes=self.cfg.wake_expire_min)
-        if not plan.valid_json:        # failed call (rate limit, bad answer): old conditions are cleared too, retry soon
-            m = self.cfg.retry_hard_min if hard else self.cfg.retry_min
-            self.trig.wake[:] = [{"type": "after_minutes", "value": m, "why": "retry after a failed call", "retry": True,
-                                  "src": "safety", "at": ts + pd.Timedelta(minutes=m), "expires": exp}]
+        if not plan.valid_json:        # failed call: old conditions are cleared; ONE retry condition at the backoff time
+            d = float(delay_s or 60.0)
+            self.trig.wake[:] = [{"type": "after_minutes", "value": d / 60, "why": "retry after a failed call", "retry": True,
+                                  "src": "safety", "at": ts + pd.Timedelta(seconds=d), "expires": exp + pd.Timedelta(seconds=d)}]
             return
         new = []
         for w in plan.wake:
@@ -192,10 +210,7 @@ class ShadowRunner:
                 self.mode = "stopped"                # nothing open: just stop calling this model
                 return
             self.mode = "stopping"                   # open trades: ask the model how to end them
-            ts = df.index[i]
-            ctx = build_context(df, i, self.agent_book.open, self.cfg)
-            ctx["call_notes"] = ["the user pressed STOP: no new trades; end the open trades and give a cooling time"]
-            self._run_call(df, i, ctx, ["user_stop"])
+            self._stop_call(df, i)
         elif cmd == "start":
             if self.mode == "stopping":
                 self.mode = "running"                # stop cancelled
@@ -205,12 +220,22 @@ class ShadowRunner:
                 else:
                     self._resume()
 
+    def _stop_call(self, df, i):
+        """ask the model how to end the open trades; if the agent is backing off, the call waits for the next allowed bar"""
+        if not self.health.can_call(df.index[i]):
+            self._stop_pending = True
+            return
+        self._stop_pending = False
+        ctx = build_context(df, i, self.agent_book.open, self.cfg)
+        ctx["call_notes"] = ["the user pressed STOP: no new trades; end the open trades and give a cooling time"]
+        self._run_call(df, i, ctx, ["user_stop"])
+
     # ------------------------------------------------------------------ one call to the model
     @staticmethod
     def _retryable(err):
         return bool(err) and not str(err).startswith(("http_401", "http_402", "http_403", "http_429", "missing_api_key"))
 
-    def _log_call(self, ts, names, plan, meta, results, ctx, attempt):
+    def _log_call(self, ts, names, plan, meta, results, ctx, attempt, retry_note=None):
         prim = plan.primary()
         pr = next(((d2, ok, why) for d2, ok, why in results if d2.action == prim.action), (prim, True, None))
         act = "wait" if prim.action == "hold" else prim.action
@@ -223,7 +248,9 @@ class ShadowRunner:
                                                   "gate": why} for d2, ok, why in results],
                                    "wake_when": [{k: str(v) if k in ("expires", "at") else v for k, v in w.items()}
                                                  for w in self.trig.wake],
-                                   "next_check_min": plan.next_check_min, "cooldown_min": plan.cooldown_min, **meta,
+                                   "next_check_min": plan.next_check_min, "cooldown_min": plan.cooldown_min,
+                                   **{k: v for k, v in meta.items() if plan.valid_json is False or k not in DIAG},
+                                   "health_fails": self.health.fails, "retry_note": retry_note,
                                    "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"]})
         self.decisions.append({"action": act, "valid_json": plan.valid_json, "latency_s": meta["latency_s"],
                                "gate_reason": pr[2] if act in ("long", "short") else None})
@@ -235,15 +262,20 @@ class ShadowRunner:
                 sc.mark(p, ctx["price"], ts)
                 self._path(df, i, p)
         stopping = self.mode == "stopping"
-        attempt = 0
-        while True:                      # a failed call is repeated at once (no waiting), a few times
+        attempt, prev_err = 0, None
+        while True:                      # first failure of a streak: repeated at once, with a DIFFERENT prompt (error note + temperature 0.3)
             attempt += 1
+            note = prev_err or (self.health.last_error if self.health.fails else None)
+            if note:
+                self.retry_seq += 1
             plan, meta = decide(self.client, ctx, self.agent_book.open, names, symbol=self.cfg.symbol,
                                 wake=self.trig.wake, limits=self._limits(ctx), stop_request=stopping,
-                                losses=self._losses())
-            if plan.valid_json or attempt > self.cfg.retry_now or not self._retryable(plan.error):
+                                losses=self._losses(), retry_error=note, retry_n=self.retry_seq)
+            if (plan.valid_json or attempt > self.cfg.retry_now or not self._retryable(plan.error)
+                    or self.health.fails > 0):
                 break
-            self._log_call(ts, names, plan, meta, [], ctx, attempt)
+            prev_err = plan.error
+            self._log_call(ts, names, plan, meta, [], ctx, attempt, note)
         self.meta.update({k: meta[k] for k in ("model_id", "prompt_version")})
         results = []
         for d in plan.decisions:
@@ -262,9 +294,14 @@ class ShadowRunner:
                     p["next_check_at"] = None
         if stopping and plan.cooldown_min is not None:
             self.cool_min = plan.cooldown_min
-        self._store_wake(plan, ts, ctx["price"], hard=not self._retryable(plan.error) and plan.error != "http_429")
-        self._log_call(ts, names, plan, meta, results, ctx, attempt)
-        if self.mode != "running" or "user_stop" in names:
+        delay = None
+        if plan.valid_json:
+            self.health.ok()
+        else:
+            delay = self.health.fail(ts, plan.error, meta.get("retry_after_s"))
+        self._store_wake(plan, ts, ctx["price"], delay)
+        self._log_call(ts, names, plan, meta, results, ctx, attempt, note)
+        if self.mode != "running" or "user_stop" in names or all(n.startswith("closed_") for n in names):
             return
         # baselines on the same call event
         for k, fn in bl.BASELINES.items():
@@ -283,10 +320,16 @@ class ShadowRunner:
         ts, bar = df.index[i], df.iloc[i]
         # 1) settle positions using this bar (fills pending entries at its open)
         for t in self.agent_book.advance(ts, bar):
-            self.state.record_trade(t["net_bps"], ts)
+            self.state.record_trade(t["net_bps"], ts, t["side"], t["exit_reason"])
             self.journal.log_trade(t)
             if self.executor:
                 self.executor.settle(t["id"], t["exit_reason"])
+            if t["exit_reason"] != "agent_close":        # closed by code (stop / trail / target / time): the model is called at once
+                self.closed_pending.append(t)
+                self.trig.wake[:] = [w for w in self.trig.wake if w.get("trade") != t["id"]]
+        if self.executor:                                # live trailing: move the stop on the MT5 order
+            for p in self.agent_book.tightened:
+                self.executor.modify_stop(p["id"], p["stop_px"])
         for k, b in self.base_books.items():
             for t in b.advance(ts, bar):
                 self.journal.log_baseline(k, t)
@@ -305,8 +348,19 @@ class ShadowRunner:
             self.cool_until = ts + pd.Timedelta(minutes=self.cool_min if self.cool_min is not None else self.cfg.stop_cooldown_min)
             return
         # 3) decisions as of this bar's close
+        if self.mode != "running":
+            self.closed_pending.clear()                   # no re-entry calls while winding down
+        self.closed_pending = [t for t in self.closed_pending
+                               if (ts - t["exit_ts"]).total_seconds() / 60 <= self.cfg.closed_call_max_age_min]
+        if not self.health.can_call(ts):                  # backing off / DEGRADED / key problem: no call (probe time not reached)
+            return
+        if self._stop_pending and self.mode == "stopping":
+            return self._stop_call(df, i)
         ctx = build_context(df, i, self.agent_book.open, self.cfg)
         names = self.trig.check(df, i, ctx, self.agent_book.open)
+        if self.closed_pending:
+            names = self.trig.closed_call(ts, ctx, self.closed_pending, float(bar["close"]), names)
+            self.closed_pending = []
         if names:
             self._run_call(df, i, ctx, names)
 
@@ -414,7 +468,7 @@ def symbol_cfg(base, symbol, settings):
     if symbol != CFG.symbol:
         c = replace(c, magic=base.magic + 5 * (1 + zlib.crc32(symbol.encode()) % 1000))
     cost, stretch = settings.get(symbol, (None, None))
-    c = replace(c, symbol=symbol)
+    c = replace(c, symbol=symbol, contract_size=dict(base.contract_sizes).get(symbol, base.contract_size))
     if cost:
         c = replace(c, round_trip_cost_bps=cost, spread_bps_default=max(0.1, cost - c.slippage_bps))
     if stretch:

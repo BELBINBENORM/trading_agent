@@ -18,7 +18,8 @@ class DailyState:
         self.section_id = section_id
         os.makedirs(cfg.state_dir, exist_ok=True)
         self.path = path or os.path.join(cfg.state_dir, "daily_state.json")
-        self.s = {"day": None, "realised_bps": 0.0, "consec_losses": 0, "cooldown_until": None, "halted": False}
+        self.s = {"day": None, "realised_bps": 0.0, "consec_losses": 0, "cooldown_until": None, "halted": False,
+                  "stopouts": []}
         if os.path.exists(self.path):
             try:
                 self.s = json.load(open(self.path))
@@ -36,8 +37,11 @@ class DailyState:
             self.s.update(day=d, realised_bps=0.0, halted=False)  # cooldown/consec persist across days
             self._save()
 
-    def record_trade(self, net_bps, ts):
+    def record_trade(self, net_bps, ts, side=None, exit_reason=None):
         self.roll(ts)
+        if side and exit_reason == "stop" and net_bps < 0:       # a losing CODE stop-out (feeds the re-entry guard)
+            self.s.setdefault("stopouts", []).append([pd.Timestamp(ts).isoformat(), side])
+            self.s["stopouts"] = self.s["stopouts"][-20:]
         self.s["realised_bps"] += net_bps
         self.s["consec_losses"] = self.s["consec_losses"] + 1 if net_bps < 0 else 0
         if self.s["consec_losses"] >= self.cfg.cooldown_after_losses:
@@ -46,6 +50,18 @@ class DailyState:
         if self.s["realised_bps"] <= -self.cfg.daily_loss_limit_bps:
             self.s["halted"] = True
         self._save()
+
+    def reentry_blocked(self, decision, ts):
+        """True when this new trade must be rejected: N losing code stop-outs in the same direction within the
+        window, and the new trade is not confident (>= reentry_min_conf) with a thesis that says what changed."""
+        c = self.cfg
+        lo = pd.Timestamp(ts) - pd.Timedelta(minutes=c.reentry_window_min)
+        n = sum(1 for t, sd in self.s.get("stopouts", []) if sd == decision.action and pd.Timestamp(t) >= lo)
+        if n < c.reentry_stopouts:
+            return False
+        th = (decision.thesis or "").lower() + " "
+        says_changed = len(th.strip()) >= c.reentry_thesis_min_chars and any(w in th for w in c.reentry_thesis_words)
+        return not (decision.confidence >= c.reentry_min_conf and says_changed)
 
     def in_cooldown(self, ts):
         cu = self.s.get("cooldown_until")
@@ -70,6 +86,8 @@ def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState,
         return False, "daily_loss_limit", decision, None
     if state.in_cooldown(ts):
         return False, "cooldown", decision, None
+    if state.reentry_blocked(decision, ts):
+        return False, "reentry_guard", decision, None
     if ctx["spread_bps"] > cfg.max_spread_bps:
         return False, "spread_too_wide", decision, None
     if in_news_window(ts, cfg) and not cfg.allow_news_entries:

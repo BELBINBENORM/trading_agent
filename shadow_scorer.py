@@ -13,14 +13,16 @@ def _leg_cost_bps(bar, cfg):
 
 
 def new_position(pid, side, decision_px, stop_bps, horizon_min, thesis, setup, decided_ts, cfg=CFG,
-                 target_px=None, expected_min=None, next_check_at=None):
+                 target_px=None, expected_min=None, next_check_at=None, trail_lock=None, stop_src="code"):
     sgn = 1 if side == "long" else -1
     return {"id": pid, "side": side, "decision_px": decision_px, "stop_bps": stop_bps,
             "stop_px": decision_px * (1 - sgn * stop_bps / 1e4), "horizon_min": horizon_min,
             "thesis": thesis, "setup": setup, "decided_at": decided_ts,
             "opened_at": None, "entry_px": None, "entry_raw": None,
             "unrealised_bps": 0.0, "age_min": 0.0, "close_requested": False, "reviewed": False,
-            "target_px": target_px, "expected_min": expected_min, "next_check_at": next_check_at}
+            "target_px": target_px, "expected_min": expected_min, "next_check_at": next_check_at,
+            "trail_lock": trail_lock, "stop_by": "stop", "stop_src": stop_src,   # stop_src: model | code | safety          # stop_by: who set the current stop ("stop" or "trail")
+            "mfe_bps": 0.0, "mae_bps": 0.0, "peak_ts": None}
 
 
 def mark(pos, price, ts):
@@ -41,7 +43,15 @@ def _finish(pos, exit_raw, exit_ts, bar, reason, cfg):
             "entry_ts": pos["opened_at"], "exit_ts": exit_ts, "entry_raw": pos["entry_raw"],
             "exit_raw": exit_raw, "gross_bps": gross, "net_bps": net, "exit_reason": reason,
             "stop_bps": pos["stop_bps"], "horizon_min": pos["horizon_min"],
-            "target_px": pos.get("target_px"), "expected_min": pos.get("expected_min")}
+            "target_px": pos.get("target_px"), "expected_min": pos.get("expected_min"),
+            # mfe_bps >= 0: best excursion in favour; mae_bps <= 0: worst excursion against (bar highs / lows vs entry)
+            "mfe_bps": pos.get("mfe_bps", 0.0), "mae_bps": pos.get("mae_bps", 0.0),
+            "peak_ts": pos.get("peak_ts"), "trail_lock": pos.get("trail_lock"),
+            "lots": cfg.size_lots,
+            "invested_usd": pos["entry_raw"] * cfg.contract_size * cfg.size_lots / cfg.leverage,   # margin put in
+            "pnl_usd": net / 1e4 * pos["entry_raw"] * cfg.contract_size * cfg.size_lots,   # net result in USD
+            "stop_src": pos.get("stop_src"),          # who set the stop in force at exit: model | code (gate clamp / fixed variant) | safety (trailing)
+            "stop_final_bps": sgn * (pos["stop_px"] / pos["entry_raw"] - 1) * 1e4}   # <0 risk left, >0 profit locked
 
 
 def advance(pos, ts, bar, cfg=CFG):
@@ -57,16 +67,40 @@ def advance(pos, ts, bar, cfg=CFG):
         return _finish(pos, float(bar["open"]), ts, bar, "agent_close", cfg)
     if held_min >= pos["horizon_min"]:
         return _finish(pos, float(bar["open"]), ts, bar, "horizon", cfg)
-    stop = pos["stop_px"]
+    # excursions of this bar (after the exits at the open, so a bar we left at its open adds nothing)
+    fav = float(bar["high"]) if sgn == 1 else float(bar["low"])
+    adv = float(bar["low"]) if sgn == 1 else float(bar["high"])
+    fav_bps = sgn * (fav / pos["entry_raw"] - 1) * 1e4
+    if fav_bps > pos["mfe_bps"]:
+        pos["mfe_bps"], pos["peak_ts"] = fav_bps, ts
+    pos["mae_bps"] = min(pos["mae_bps"], sgn * (adv / pos["entry_raw"] - 1) * 1e4)
+    stop = pos["stop_px"]                           # the stop in force BEFORE this bar (a trail set on this bar acts from the next one)
+    reason = "trail" if pos.get("stop_by") == "trail" else "stop"
     if pos["side"] == "long" and bar["low"] <= stop:
-        return _finish(pos, min(stop, float(bar["open"])), ts, bar, "stop", cfg)
+        return _finish(pos, min(stop, float(bar["open"])), ts, bar, reason, cfg)
     if pos["side"] == "short" and bar["high"] >= stop:
-        return _finish(pos, max(stop, float(bar["open"])), ts, bar, "stop", cfg)
+        return _finish(pos, max(stop, float(bar["open"])), ts, bar, reason, cfg)
     tp = pos.get("target_px")                       # target is checked after the stop (stop first if both are in one bar)
     if tp is not None:
         if pos["side"] == "long" and bar["high"] >= tp:
             return _finish(pos, max(tp, float(bar["open"])), ts, bar, "target", cfg)
         if pos["side"] == "short" and bar["low"] <= tp:
             return _finish(pos, min(tp, float(bar["open"])), ts, bar, "target", cfg)
+    _trail(pos, cfg)
     mark(pos, float(bar["close"]), ts)
     return None
+
+
+def _trail(pos, cfg):
+    """Closed-bar trailing stop: once the peak profit (mfe_bps) >= trail_start_peak_bps, stop = entry +/- lock * peak.
+    Only tightens, and only if the locked profit is above the round-trip cost."""
+    lock = pos.get("trail_lock")
+    if not lock or pos["mfe_bps"] < cfg.trail_start_peak_bps:
+        return
+    locked = lock * pos["mfe_bps"]
+    if locked <= cfg.round_trip_cost_bps:
+        return
+    sgn = 1 if pos["side"] == "long" else -1
+    new = pos["entry_raw"] * (1 + sgn * locked / 1e4)
+    if sgn * (new - pos["stop_px"]) > 0:            # never loosen
+        pos["stop_px"], pos["stop_by"], pos["stop_src"] = new, "trail", "safety"

@@ -23,10 +23,21 @@ class LLMResult:
     model_id: str
     latency_s: float
     error: Optional[str] = None
+    raw: str = ""                           # first 300 chars of the answer
+    http_body: str = ""                     # first 300 chars of an error body
+    finish_reason: Optional[str] = None
+    retry_after_s: Optional[float] = None   # from the Retry-After header
+
+
+def _retry_after(r) -> Optional[float]:
+    try:
+        return float(r.headers.get("retry-after"))
+    except (TypeError, ValueError, AttributeError):
+        return None
 
 
 class LLMClient:
-    def complete(self, system: str, user: str) -> LLMResult:
+    def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
         raise NotImplementedError
 
 
@@ -37,7 +48,7 @@ class StubClient(LLMClient):
     def __init__(self, model_id="stub-v1"):
         self.model_id = model_id
 
-    def complete(self, system: str, user: str) -> LLMResult:
+    def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
         t0 = time.time()
         try:
             facts = json.loads(user.split("FACTS_JSON:")[1].split("\nOPEN_POSITIONS")[0])
@@ -74,10 +85,11 @@ def _opts(cfg: Config) -> dict:
 
 
 # ---------------------------------------------------------------- chat models
-# optional per-model parameters; if the API answers 400 the call is retried once without them
+# optional per-model parameters; if the API answers 400 that ONE retry is sent without them (they are never dropped for good)
 EXTRA_PARAMS = {
     "openai/gpt-oss-120b": {"reasoning_effort": "low", "response_format": {"type": "json_object"}},
     "openai/gpt-oss-20b": {"reasoning_effort": "low", "response_format": {"type": "json_object"}},
+    # Groq: gpt-oss reasoning is hidden so the content is never empty (added in __init__ for provider groq)
     "qwen/qwen3.8-27b": {"reasoning_effort": "none", "response_format": {"type": "json_object"}},
     "@cf/zai-org/glm-4.7-flash": {"chat_template_kwargs": {"enable_thinking": False}},
 }
@@ -107,45 +119,52 @@ class OpenAICompatClient(LLMClient):
         if not self.url or (cfg.provider == "cloudflare" and not acct):
             self.key = ""        # reported as missing_api_key
         self.min_gap = o.get("min_gap_s")
-        self.extra = o["extra"] if "extra" in o else EXTRA_PARAMS.get(cfg.model_id, {})
+        self.extra = dict(o["extra"] if "extra" in o else EXTRA_PARAMS.get(cfg.model_id, {}))
+        if cfg.provider == "groq" and "gpt-oss" in cfg.model_id and "extra" not in o:
+            self.extra["include_reasoning"] = False          # hidden reasoning: content is never empty
+        # AGENTn_MAX_TOKENS; default 3000 for gpt-oss (reasoning tokens count), else 1500
+        self.max_tokens = int(o.get("max_tokens") or (3000 if "gpt-oss" in cfg.model_id else 1500))
         self._last = 0.0
 
     def _post(self, payload):
         return requests.post(self.url, headers={"Authorization": f"Bearer {self.key}"},
                              json=payload, timeout=self.cfg.llm_timeout_s)
 
-    def complete(self, system: str, user: str) -> LLMResult:
+    def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
+        """ONE attempt. Retries (different prompt, backoff, Retry-After) are decided by the runner, never here."""
+        mid = self.cfg.model_id
         if not self.key:
-            return LLMResult("", self.cfg.model_id, 0.0, error="missing_api_key")
+            return LLMResult("", mid, 0.0, error="missing_api_key")
         min_gap = self.min_gap if self.min_gap is not None else (
             60.0 / self.cfg.openrouter_rpm if self.cfg.provider == "openrouter" else MIN_GAP_S.get(self.cfg.provider, 2.0))
         wait = self._last + min_gap - time.time()
         if wait > 0:
             time.sleep(wait)
         t0 = time.time()
-        err = None
-        base = {"model": self.cfg.model_id, "temperature": 0, "max_tokens": 1500,
+        base = {"model": mid, "temperature": temperature, "max_tokens": self.max_tokens,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        extra = self.extra
-        for attempt in range(self.cfg.llm_max_retries + 1):
-            self._last = time.time()
-            try:
-                r = self._post({**base, **extra})
-                if r.status_code == 400 and extra:          # optional params rejected: drop them for good
-                    extra = self.extra = {}
-                    r = self._post(base)
-                if r.status_code == 200:
-                    j = r.json()
-                    j = j.get("result", j)
-                    txt = j["choices"][0]["message"].get("content") or ""
-                    txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
-                    return LLMResult(txt, self.cfg.model_id, time.time() - t0)
-                err = f"http_{r.status_code}"
-                if r.status_code == 429 and attempt < self.cfg.llm_max_retries:
-                    time.sleep(min(float(r.headers.get("retry-after", 20)), 60))
-            except Exception as e:
-                err = f"exc_{type(e).__name__}"
-        return LLMResult("", self.cfg.model_id, time.time() - t0, error=err)
+        r = None
+        self._last = time.time()
+        try:
+            r = self._post({**base, **self.extra})
+            if r.status_code == 400 and self.extra:         # optional params rejected: retry once WITHOUT them, only now
+                self._last = time.time()
+                r = self._post(base)
+            if r.status_code == 200:
+                j = r.json()
+                j = j.get("result", j)
+                ch = j["choices"][0]
+                txt = ch["message"].get("content") or ""
+                txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
+                fin = ch.get("finish_reason")
+                err = None if txt.strip() else ("truncated_length" if fin == "length" else "empty_content")
+                return LLMResult(txt, mid, time.time() - t0, error=err, raw=txt[:300], finish_reason=fin,
+                                 http_body="" if err is None else (r.text or "")[:300])
+            return LLMResult("", mid, time.time() - t0, error=f"http_{r.status_code}",
+                             http_body=(r.text or "")[:300], retry_after_s=_retry_after(r))
+        except Exception as e:
+            body = (r.text if r is not None else str(e)) or ""
+            return LLMResult("", mid, time.time() - t0, error=f"exc_{type(e).__name__}", http_body=body[:300])
 
 
 class AnthropicClient(LLMClient):
@@ -159,28 +178,31 @@ class AnthropicClient(LLMClient):
         self.min_gap = o.get("min_gap_s", 1.0)
         self._last = 0.0
 
-    def complete(self, system: str, user: str) -> LLMResult:
+    def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
+        mid = self.cfg.model_id
         if not self.key:
-            return LLMResult("", self.cfg.model_id, 0.0, error="missing_api_key")
+            return LLMResult("", mid, 0.0, error="missing_api_key")
         wait = self._last + self.min_gap - time.time()
         if wait > 0:
             time.sleep(wait)
         t0 = time.time()
-        err = None
-        for attempt in range(self.cfg.llm_max_retries + 1):
-            self._last = time.time()
-            try:
-                r = requests.post(self.url, timeout=self.cfg.llm_timeout_s,
-                                  headers={"x-api-key": self.key, "anthropic-version": "2023-06-01"},
-                                  json={"model": self.cfg.model_id, "max_tokens": 1000, "temperature": 0,
-                                        "system": system, "messages": [{"role": "user", "content": user}]})
-                if r.status_code == 200:
-                    txt = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
-                    return LLMResult(txt, self.cfg.model_id, time.time() - t0)
-                err = f"http_{r.status_code}"
-            except Exception as e:
-                err = f"exc_{type(e).__name__}"
-        return LLMResult("", self.cfg.model_id, time.time() - t0, error=err)
+        r = None
+        self._last = time.time()
+        try:
+            r = requests.post(self.url, timeout=self.cfg.llm_timeout_s,
+                              headers={"x-api-key": self.key, "anthropic-version": "2023-06-01"},
+                              json={"model": mid, "max_tokens": 1000, "temperature": temperature,
+                                    "system": system, "messages": [{"role": "user", "content": user}]})
+            if r.status_code == 200:
+                j = r.json()
+                txt = "".join(b.get("text", "") for b in j.get("content", []) if b.get("type") == "text")
+                return LLMResult(txt, mid, time.time() - t0, error=None if txt.strip() else "empty_content",
+                                 raw=txt[:300], finish_reason=j.get("stop_reason"))
+            return LLMResult("", mid, time.time() - t0, error=f"http_{r.status_code}",
+                             http_body=(r.text or "")[:300], retry_after_s=_retry_after(r))
+        except Exception as e:
+            return LLMResult("", mid, time.time() - t0, error=f"exc_{type(e).__name__}",
+                             http_body=((r.text if r is not None else str(e)) or "")[:300])
 
 
 # ---------------------------------------------------------------- forecast models
@@ -241,7 +263,7 @@ class ForecastClient(LLMClient):
     def forecast(self, facts: dict, summary: str) -> dict:
         raise NotImplementedError
 
-    def complete(self, system: str, user: str) -> LLMResult:
+    def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:   # temperature unused
         mid = self.cfg.model_id
         if not self.keys_ok():
             return LLMResult("", mid, 0.0, error="missing_api_key")
@@ -259,11 +281,13 @@ class ForecastClient(LLMClient):
         try:
             fc = self.forecast(facts, summary)
             out = forecast_to_decision(fc, facts, opens, self.cfg, self.NAME)
-            return LLMResult(json.dumps(out), mid, time.time() - t0)
+            txt = json.dumps(out)
+            return LLMResult(txt, mid, time.time() - t0, raw=txt[:300])
         except requests.HTTPError as e:
-            return LLMResult("", mid, time.time() - t0, error=f"http_{e.response.status_code}")
+            return LLMResult("", mid, time.time() - t0, error=f"http_{e.response.status_code}",
+                             http_body=(e.response.text or "")[:300], retry_after_s=_retry_after(e.response))
         except Exception as e:
-            return LLMResult("", mid, time.time() - t0, error=f"exc_{type(e).__name__}")
+            return LLMResult("", mid, time.time() - t0, error=f"exc_{type(e).__name__}", http_body=str(e)[:300])
 
 
 def _state_text(facts, summary):

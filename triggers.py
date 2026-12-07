@@ -47,6 +47,36 @@ class TriggerEngine:
                                  "open a trade or not, and tell me when to wake you next"] + list(ctx.get("call_notes") or [])
         return names
 
+    # ---------------------------------------------------------------- call after a code exit
+    CLOSE_WHY = {"stop": "its stop-loss was hit", "trail": "its trailing stop was hit (profit locked)",
+                 "target": "its target was reached", "horizon": "its maximum hold time ran out"}
+
+    def closed_call(self, ts, ctx, closed, px, names) -> list:
+        """Trades closed by CODE (stop, trail, target, time): call the model now with trigger closed_<id>. Ignores the
+        minimum gap and the hourly cap, counts toward the daily budget (the review reserve still applies), and clears the
+        wake conditions tied to those trades. `names` = what check() already returned for this bar."""
+        cfg, notes, cn = self.cfg, [], []
+        day = ts.date()
+        if not names and self.fired_today.get(day, 0) >= cfg.max_triggers_per_day + cfg.review_reserve_calls:
+            return list(names)
+        for t in closed:
+            pid = t["id"]
+            cn.append(f"closed_{pid}")
+            self.wake[:] = [w for w in self.wake if w.get("trade") != pid]
+            sgn = 1 if t["side"] == "long" else -1
+            mv = (px / t["exit_raw"] - 1) * 1e4
+            ago = (ts - t["exit_ts"]).total_seconds() / 60
+            notes.append(f"your {t['side']} trade {pid} was closed by code: {self.CLOSE_WHY.get(t['exit_reason'], t['exit_reason'])}. "
+                         f"Exit price {t['exit_raw']:.2f}, result {t['net_bps']:+.1f} bps net ({t['gross_bps']:+.1f} gross). "
+                         f"Since the exit ({ago:.0f} min ago) price moved {mv:+.1f} bps (up = +; {sgn * mv:+.1f} in the direction of "
+                         f"your closed trade). Decide: re-enter the same direction, reverse, or wait? "
+                         f"Wake conditions tied to {pid} were cleared.")
+        if not names:
+            self.fired_today[day] = self.fired_today.get(day, 0) + 1
+            self.last_any = ts
+        ctx["call_notes"] = notes + list(ctx.get("call_notes") or [])
+        return cn + list(names)
+
     # ---------------------------------------------------------------- move mode
     def _move(self, df, i):
         """(latest N-minute move in bps, normal N-minute move in bps).

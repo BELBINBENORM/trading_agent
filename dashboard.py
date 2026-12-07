@@ -17,8 +17,36 @@ import numpy as np
 import pandas as pd
 
 import store
+from baselines import BASELINES
 
 from report import _verdict, day_block_bootstrap, non_overlapping
+
+# Variants view: key in the baseline-trades file / variant books -> column label ("none" = the agent's real trades)
+VARIANTS = (("none", "No trailing"), ("trail45", "trail45"), ("trail55", "trail55"), ("trail65", "trail65"),
+            ("agent_stop40", "stop40"), ("agent_stop60", "stop60"))
+
+
+def _usd(net_bps, entry, cfg, lots=None):
+    """net bps -> USD: bps/1e4 x entry price x contract size x lots (cfg.contract_size, cfg.size_lots)"""
+    if net_bps is None or not entry:
+        return None
+    return net_bps / 1e4 * entry * cfg.contract_size * (lots or cfg.size_lots)
+
+
+def _inv(entry, cfg, lots=None):
+    """invested amount (margin) in USD: entry price x contract size x lots / leverage"""
+    return entry * cfg.contract_size * (lots or cfg.size_lots) / cfg.leverage if entry else None
+
+
+def _variant_cell(trades):
+    v = [t["net_bps"] for t in trades]
+    return {"n": len(v), "total": sum(v), "mean": (sum(v) / len(v)) if v else None}
+
+
+def _avg(trades, key):
+    v = [t[key] for t in trades if t.get(key) is not None]
+    return (sum(v) / len(v)) if v else None
+
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "index.html")
 
@@ -237,7 +265,7 @@ class Hub:
         views = {symbol: self.views[symbol]} if symbol in self.views else self.views      # global Stock dropdown
         out = dict(now=time.time(), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
                    trades=[], trades_hist=[], bars={}, prices={}, last_bar={}, days={}, started=self.started,
-                   prev_seconds=self._prev_seconds(),
+                   prev_seconds=self._prev_seconds(), variant_cols=[list(x) for x in VARIANTS],
                    controls={s: r.status() for s, r in self.runners.items()})
         for sym, v in views.items():
             df = v.df
@@ -255,15 +283,20 @@ class Hub:
                                               thesis=t["thesis"], entry_ts=_ep(t["entry_ts"]), exit_ts=_ep(t["exit_ts"]),
                                               entry=t["entry_raw"], exit=t["exit_raw"], gross=t["gross_bps"],
                                               target=t.get("target_px"), net=t["net_bps"], reason=t["exit_reason"],
-                                              status="closed"))
+                                              stop_bps=t.get("stop_bps"), stop_final=t.get("stop_final_bps"), stop_by=t.get("stop_src"),
+                                              usd=t.get("pnl_usd"), lots=t.get("lots", r.cfg.size_lots),
+                                              inv=t.get("invested_usd", _inv(t["entry_raw"], r.cfg)), status="closed"))
                 for p in list(r.agent_book.open):
                     if p.get("entry_px") is not None:
                         out["trades"].append(dict(agent=name, symbol=sym, id=p["id"], side=p["side"], setup=p["setup"],
                                                   thesis=p["thesis"], entry_ts=_ep(p["opened_at"]), exit_ts=None,
                                                   entry=p["entry_raw"], exit=None, gross=None, target=p.get("target_px"),
                                                   net=p.get("unrealised_bps"), reason="open", status="open",
-                                                  stop=p["stop_px"]))
+                                                  stop=p["stop_px"], stop_bps=p.get("stop_bps"), stop_by=p.get("stop_src"),
+                                                  usd=_usd(p.get("unrealised_bps"), p["entry_raw"], r.cfg), lots=r.cfg.size_lots, inv=_inv(p["entry_raw"], r.cfg),
+                                                  stop_final=(1 if p["side"] == "long" else -1) * (p["stop_px"] / p["entry_raw"] - 1) * 1e4))
         names = list(dict.fromkeys(n for v in views.values() for n in v.agents))     # agents of any symbol, in order
+        v_cfg = {s: v.cfg for s, v in views.items()}
         for name in names:
             runners = [(sym, v, v.agents[name]) for sym, v in views.items() if name in v.agents]
             if not runners:
@@ -279,6 +312,8 @@ class Hub:
                 d = {k: list(v_) for k, v_ in cur_base[s].items()}
                 for p in past[s]:
                     for k, lst in p["base"].items():
+                        if k not in BASELINES:            # agent_stopNN / trailNN are variants, not baselines (see Variants view)
+                            continue
                         d.setdefault(k, [])
                         d[k] = list(lst) + d[k]
                 all_base[s] = d
@@ -296,7 +331,10 @@ class Hub:
                                                        thesis=t.get("thesis"), entry_ts=_ep(t["entry_ts"]), exit_ts=_ep(t["exit_ts"]),
                                                        entry=t.get("entry_raw"), exit=t.get("exit_raw"), gross=t.get("gross_bps"),
                                                        target=t.get("target_px"), net=t["net_bps"], reason=t.get("exit_reason"),
-                                                       status="closed", run=p["run"]))
+                                                       stop_bps=t.get("stop_bps"), stop_final=t.get("stop_final_bps"), stop_by=t.get("stop_src"),
+                                                       usd=t.get("pnl_usd") if t.get("pnl_usd") is not None else _usd(t["net_bps"], t.get("entry_raw"), v_cfg[s]),
+                                                       lots=t.get("lots", v_cfg[s].size_lots),
+                                                       inv=t.get("invested_usd", _inv(t.get("entry_raw"), v_cfg[s])), status="closed", run=p["run"]))
             rep_by, all_by = {}, {}
             for s, v, r in runners:                      # the same scores per stock (used when the Stock column is shown)
                 d_cur = list(r.decisions)
@@ -314,12 +352,22 @@ class Hub:
             tot_all = sum(t["net_bps"] for x in all_tr.values() for t in x)
             parts = [v.calls(name, r.section_id, r.cfg.model_id, out["days"].get(s, "")) for s, v, r in runners]
             calls = {k: _merge_calls([p_[k] for p_ in parts]) for k in ("cur", "all", "today")}
+            variants = {}
+            for s_, v_, r_ in runners:
+                cell = {"none": _variant_cell(all_tr[s_])}
+                for key, _lbl in VARIANTS[1:]:
+                    hist = [t for p in past[s_] for t in p["base"].get(key, [])]
+                    cur = list(r_.variant_books[key].trades) if key in getattr(r_, "variant_books", {}) else []
+                    cell[key] = _variant_cell(hist + cur)
+                cell["avg_mfe_bps"], cell["avg_mae_bps"] = _avg(all_tr[s_], "mfe_bps"), _avg(all_tr[s_], "mae_bps")
+                variants[s_] = cell
             quiet = []
             for s, v, r in runners:
                 st = dict(getattr(r.trig, "status", {}) or {})
                 st.update(symbol=s, max_per_hour=r.cfg.max_calls_per_hour, max_per_day=r.cfg.max_triggers_per_day,
                           mode=r.cfg.trigger_mode, window=r.cfg.move_window_min, agent_mode=getattr(r, "mode", "running"),
-                          cool_until=_ep(r.cool_until) if getattr(r, "cool_until", None) is not None else None)
+                          cool_until=_ep(r.cool_until) if getattr(r, "cool_until", None) is not None else None,
+                          health=r.health.snapshot() if getattr(r, "health", None) else None)
                 quiet.append(st)
             out["agents"].append(dict(
                 name=name, model_id=r0.cfg.model_id, provider=r0.cfg.provider,
@@ -334,7 +382,7 @@ class Hub:
                 pnl_history=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for s in past for p in past[s] for t in p["trades"]],
                                    key=lambda z: z[0]),
                 calls=calls, calls_by={runners[k][0]: parts[k] for k in range(len(runners))},
-                report_by=rep_by, overall_by=all_by, quiet=quiet))
+                report_by=rep_by, overall_by=all_by, quiet=quiet, variants=variants))
         out["trades_hist"] = sorted(out["trades_hist"], key=lambda z: -z["exit_ts"])[:1000]
         return out
 

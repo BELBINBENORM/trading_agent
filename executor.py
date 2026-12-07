@@ -156,6 +156,35 @@ class DemoExecutor:
             print(f"[executor] open {pid} FAILED: {e}")
             return False
 
+    def modify_stop(self, pid, new_sl):
+        """Live trailing: move the stop of the open MT5 position to new_sl (TRADE_ACTION_SLTP). Only ever tightens; skipped
+        if the price is already too close to it. Never raises."""
+        try:
+            self._ensure()
+            m = self.mt5
+            pos = self._find(pid)
+            if pos is None:
+                return False
+            si = m.symbol_info(self.cfg.symbol)
+            tick = m.symbol_info_tick(self.cfg.symbol)
+            is_buy = pos.type == m.POSITION_TYPE_BUY
+            sl = round(new_sl, si.digits)
+            if getattr(pos, "sl", 0) and (sl <= pos.sl if is_buy else sl >= pos.sl):
+                return False                                   # not tighter than the stop already on the order
+            price = tick.bid if is_buy else tick.ask
+            if (price - sl if is_buy else sl - price) < si.trade_stops_level * si.point:
+                self._log(self.orders_path, {"event": "sl_skip", "id": pid, "sl": sl, "why": "too close to price"})
+                return False
+            res = m.order_send({"action": m.TRADE_ACTION_SLTP, "symbol": self.cfg.symbol, "position": pos.ticket,
+                                "sl": sl, "tp": getattr(pos, "tp", 0.0), "magic": self.cfg.magic})
+            ok = res is not None and res.retcode == m.TRADE_RETCODE_DONE
+            self._log(self.orders_path, {"event": "sl_modify" if ok else "sl_modify_error", "id": pid, "ticket": pos.ticket,
+                                         "old_sl": getattr(pos, "sl", None), "sl": sl, "retcode": getattr(res, "retcode", None)})
+            return ok
+        except Exception as e:
+            self._log(self.orders_path, {"event": "sl_modify_error", "id": pid, "error": str(e)})
+            return False
+
     def _close_position(self, pos, tag):
         m = self.mt5
         tick = m.symbol_info_tick(self.cfg.symbol)

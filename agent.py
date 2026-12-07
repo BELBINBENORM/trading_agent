@@ -10,12 +10,13 @@ from llm_client import LLMClient
 
 SYSTEM_PROMPT = """You are a cautious BTCUSD trading agent. You manage ALL decisions for this market yourself: when to open, when to close, and when to be called again. Horizon: 10 minutes to 2 hours.
 You keep no memory between calls. Every call carries everything you need: why you were called, candles, your open trades with the reason each was opened, their targets, stops and expected close times, the full review log of each open trade, and the wake conditions you set earlier.
-Why you are called (CALL_REASON): first_call (the program just started: look at the candles and decide freely), wake_* (a condition YOU set came true), adverse / overdue / scheduled (safety reviews of an open trade: it went against you, passed its expected time, or the check you asked for), heartbeat (safety: you were not called for 60 minutes).
+Why you are called (CALL_REASON): first_call (the program just started: look at the candles and decide freely), wake_* (a condition YOU set came true), adverse / overdue / scheduled (safety reviews of an open trade: it went against you, passed its expected time, or the check you asked for), heartbeat (safety: you were not called for 60 minutes), closed_<id> (code closed your trade <id> by stop, trail, target or time: the notes give why, the exit price, the result and how far price moved since; decide whether to re-enter the same direction, reverse, or wait).
 There is NO price-move trigger in code. YOU decide when to be called, only through wake_when. Your old conditions are cleared at every call, so set the full new set each time. If you set none, you are only called by the 60-minute heartbeat and by reviews of open trades.
 Rules:
 - Follow the plan of each open trade unless the facts changed. If you change it, say why in the thesis.
 - Trading costs about 2.9 bps per round trip. Only open a trade when you expect a move clearly larger than that.
 - "wait" is a valid and usually correct answer: no new trade, hold what is open.
+- REENTRY_RULE
 - Never add to a losing position. Maximum 3 open positions, one per independent thesis.
 - A new trade needs target_price, expected_minutes (10 to 120), invalidation_price (the stop), confidence and a thesis.
 - For an open trade you may: hold, close (exit now), or update (new target_price, expected_minutes from now, and a stop that is only TIGHTER than now, never wider).
@@ -30,6 +31,10 @@ Schema:
  "wake_when":[{"type":"price_above","value":0.0,"why":"..."}],
  "next_check_min":30,"cooldown_min":15}
 Use "trades":[] when nothing is open."""
+
+SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+    "REENTRY_RULE", f"After {CFG.reentry_stopouts} losing stop-outs in the same direction within {CFG.reentry_window_min} minutes, "
+    f"a new trade in that direction needs confidence >= {CFG.reentry_min_conf:g} and a thesis that says what changed; otherwise code rejects it.")
 
 VALID_ACTIONS = {"long", "short", "wait", "close", "update", "hold"}
 WAKE_TYPES = {"price_above", "price_below", "move_bps", "trade_pnl_below_bps", "trade_pnl_above_bps",
@@ -202,15 +207,27 @@ def parse_plan(text: str, open_ids=()) -> Plan:
         return Plan(valid_json=False, error=str(e))
 
 
-def decide(client: LLMClient, ctx, open_positions, triggers, symbol="BTCUSD", wake=None, limits=None, stop_request=False, losses=None):
-    """Returns (Plan, meta) where meta has model_id, latency, error, prompt_version."""
+def decide(client: LLMClient, ctx, open_positions, triggers, symbol="BTCUSD", wake=None, limits=None, stop_request=False,
+           losses=None, retry_error=None, retry_n=0):
+    """Returns (Plan, meta). meta has model_id, latency, error, prompt_version and, for diagnosis, raw (first 300 chars of the
+    answer), http_body, finish_reason, retry_after_s. A retry (retry_error given) never repeats the first prompt:
+    it carries the previous error and uses temperature retry_temperature."""
     user = build_user_prompt(ctx, open_positions, triggers, wake, limits, client_model(client), stop_request, losses)
-    res = client.complete(SYSTEM_PROMPT.replace("BTCUSD", symbol), user)
+    temp = 0.0
+    if retry_error:
+        user += f"\n[retry {retry_n}] Your previous answer was invalid: {retry_error}. Reply with ONE valid JSON object only."
+        temp = CFG.retry_temperature
+    res = client.complete(SYSTEM_PROMPT.replace("BTCUSD", symbol), user, temperature=temp)
     meta = {"model_id": res.model_id, "latency_s": round(res.latency_s, 3),
-            "llm_error": res.error, "prompt_version": PROMPT_VERSION}
+            "llm_error": res.error, "prompt_version": PROMPT_VERSION, "temperature": temp,
+            "raw": res.raw or (res.text or "")[:300], "http_body": res.http_body,
+            "finish_reason": res.finish_reason, "retry_after_s": res.retry_after_s}
     if res.error:
         return Plan(valid_json=False, error=res.error), meta
-    return parse_plan(res.text, {p["id"] for p in open_positions}), meta
+    plan = parse_plan(res.text, {p["id"] for p in open_positions})
+    if not plan.valid_json and res.finish_reason == "length":
+        plan.error = f"{plan.error} (answer cut off: finish_reason=length)"
+    return plan, meta
 
 
 def client_model(client) -> str:

@@ -1,6 +1,7 @@
 """All thresholds, limits and provider settings. Nothing trades from here: Phase 1 is shadow only."""
 import os
 from dataclasses import dataclass, field
+from typing import Optional
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -22,7 +23,7 @@ def _load_symbol_env():
 
 _load_symbol_env()
 
-PROMPT_VERSION = "p4.1"
+PROMPT_VERSION = "p4.2"
 
 
 def _load_agents_from_env():
@@ -41,6 +42,8 @@ def _load_agents_from_env():
         o = {"api_key": g("API_KEY"), "base_url": g("BASE_URL"), "account_id": g("ACCOUNT_ID"), "stock": g("STOCK")}
         if g("MIN_GAP_S"):
             o["min_gap_s"] = float(g("MIN_GAP_S"))
+        if g("MAX_TOKENS"):
+            o["max_tokens"] = int(g("MAX_TOKENS"))
         if g("EXTRA_JSON"):
             o["extra"] = _json.loads(g("EXTRA_JSON"))
         agents.append((name, prov, model))
@@ -74,6 +77,11 @@ class Config:
     # BTC values are the measured ones. The GOLD numbers are PLACEHOLDERS: set gold's real spread and a trigger
     # that fits its (lower) volatility before trusting any result.
     symbols: tuple = (("BTCUSD#", 2.9, 20.0), ("GOLD24-7.i#", 3.0, 8.0))
+    # USD per 1.0 lot per 1.00 price move (contract size). ASSUMED: BTC 1 lot = 1 BTC, gold 1 lot = 100 oz.
+    # Check each symbol's trade_contract_size in MT5 (Market Watch > Specification) and correct it here.
+    contract_sizes: tuple = (("BTCUSD#", 1.0), ("GOLD24-7.i#", 100.0))
+    leverage: float = 100.0                # ASSUMED account leverage: invested amount (margin) = price x contract size x lots / leverage
+    contract_size: float = 1.0             # set per symbol at runtime from contract_sizes
     default_symbols: tuple = ("BTCUSD#", "GOLD24-7.i#")   # traded when --symbols is not given
     # --- multi-agent: each agent = one model, its own book, journal, daily-loss file, magic number ---
     # (name, provider, model_id). providers: groq | cloudflare (chat), clairic | gemini (forecast models)
@@ -124,9 +132,14 @@ class Config:
     wake_expire_min: int = 240             # wake conditions the model sets expire after this long
     wake_max_conditions: int = 5
     loss_history_n: int = 5                # the model's own last N losing trades (same stock) are sent with every call; 0 = off
-    retry_now: int = 2                     # a failed call (bad answer, timeout, server error) is repeated at once, up to N times
-    retry_min: int = 1                     # still failing: call again on the next bar (1 min); not limited by gap or hourly cap
-    retry_hard_min: int = 5                # key / credit errors (401, 402, 403): retrying at once is pointless, wait N minutes
+    retry_now: int = 2                     # first failure of a streak is repeated at once, up to N times (different prompt, temperature 0.3)
+    retry_temperature: float = 0.3         # temperature of every retry
+    # failure backoff per agent: a failed CALL (after its immediate retries) waits 1, 2, 5, 10, 30 min; 429 waits Retry-After
+    backoff_min: tuple = (1, 2, 5, 10, 30)
+    degraded_after: int = 5                # failed calls in a row -> DEGRADED: no calls except one probe every probe_min
+    probe_min: int = 30                    # probe interval when DEGRADED, and pause interval after 401 / 402 / 403 (key or credit problem)
+    max_retry_after_s: float = 3600.0      # upper limit for a Retry-After wait
+    closed_call_max_age_min: int = 30      # a closed_<id> call that could not be made (agent backing off) is dropped after N minutes
     stop_cooldown_min: int = 15            # default cooling time after a user Stop when the model gives none
 
     # --- risk gate ---
@@ -142,6 +155,20 @@ class Config:
     size_lots: float = 0.01
     size_hard_cap_lots: float = 0.05
     hedge_enabled: bool = False             # allow long+short open together (run_shadow.py --hedge)
+
+    # --- re-entry guard: after N losing CODE stop-outs in one direction within the window, a new trade in that
+    # direction needs confidence >= reentry_min_conf and a thesis that says what changed (else gate reason "reentry_guard")
+    reentry_stopouts: int = 2
+    reentry_window_min: int = 30
+    reentry_min_conf: float = 0.7
+    reentry_thesis_min_chars: int = 30
+    reentry_thesis_words: tuple = ("chang", "now ", "since", "new ", "broke", "reclaim", "after", "because", "instead")
+
+    # --- trailing stop (bar-based, closed bars). Peak profit = best bar high (long) / low (short) vs entry.
+    # Once peak >= trail_start_peak_bps: stop = entry +/- lock * peak. Only tightens. Locked profit must exceed the round-trip cost.
+    trail_start_peak_bps: float = 8.0
+    trail_variants: tuple = (0.45, 0.55, 0.65)   # shadow books trail45 / trail55 / trail65 (same entry, stop, target as the agent)
+    trail_live_lock: Optional[float] = 0.55      # e.g. 0.55: the REAL book (and the MT5 order) trails with this lock; None = no trailing
 
     # --- shadow-only A/B: the SAME agent decisions replayed with fixed wider stops (report only) ---
     variant_stops_bps: tuple = (40.0, 60.0)
