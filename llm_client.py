@@ -8,7 +8,9 @@ shadow scorer treat all five agents identically.
 import json
 import os
 import re
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Optional
 
@@ -34,6 +36,34 @@ def _retry_after(r) -> Optional[float]:
         return float(r.headers.get("retry-after"))
     except (TypeError, ValueError, AttributeError):
         return None
+
+
+class RateLimiter:
+    """Sliding window: at most `max_per_window` HTTP requests in any `window_s` seconds (default 10 per 60 s).
+    acquire() blocks only when the cap is reached, and only until the oldest request leaves the window.
+    max_per_window <= 0 turns the cap off."""
+
+    def __init__(self, max_per_window: int = 10, window_s: float = 60.0):
+        self.n, self.window = int(max_per_window), float(window_s)
+        self.t = deque()
+        self._lock = threading.Lock()
+
+    def acquire(self) -> float:
+        """reserve one request slot; returns the seconds waited"""
+        if self.n <= 0:
+            return 0.0
+        waited = 0.0
+        while True:
+            with self._lock:
+                now = time.time()
+                while self.t and now - self.t[0] >= self.window:
+                    self.t.popleft()
+                if len(self.t) < self.n:
+                    self.t.append(now)
+                    return waited
+                w = self.window - (now - self.t[0]) + 0.01
+            time.sleep(w)
+            waited += w
 
 
 class LLMClient:
@@ -93,7 +123,9 @@ EXTRA_PARAMS = {
     "qwen/qwen3.8-27b": {"reasoning_effort": "none", "response_format": {"type": "json_object"}},
     "@cf/zai-org/glm-4.7-flash": {"chat_template_kwargs": {"enable_thinking": False}},
 }
-MIN_GAP_S = {"groq": 15.0, "cloudflare": 5.0}    # openrouter gap comes from cfg.openrouter_rpm
+# No fixed gap between requests any more: the only limit is cfg.max_requests_per_min (RateLimiter, 10 per minute).
+# AGENTn_MIN_GAP_S in .env still works if you ever want a gap for one agent; the default is none.
+MIN_GAP_S = {}
 
 
 class OpenAICompatClient(LLMClient):
@@ -122,6 +154,7 @@ class OpenAICompatClient(LLMClient):
         if not self.url or (cfg.provider == "cloudflare" and not acct):
             self.key = ""        # reported as missing_api_key
         self.min_gap = o.get("min_gap_s")
+        self.limiter = RateLimiter(cfg.max_requests_per_min)
         self.extra = dict(o["extra"] if "extra" in o else EXTRA_PARAMS.get(cfg.model_id, {}))
         if cfg.provider == "groq" and "gpt-oss" in cfg.model_id and "extra" not in o:
             self.extra["include_reasoning"] = False          # hidden reasoning: content is never empty
@@ -130,6 +163,7 @@ class OpenAICompatClient(LLMClient):
         self._last = 0.0
 
     def _post(self, payload):
+        self.limiter.acquire()               # every HTTP request (retries and the 400 fallbacks too) counts toward the 10/min cap
         return requests.post(self.url, headers={"Authorization": f"Bearer {self.key}"},
                              json=payload, timeout=self.cfg.llm_timeout_s)
 
@@ -138,8 +172,7 @@ class OpenAICompatClient(LLMClient):
         mid = self.cfg.model_id
         if not self.key:
             return LLMResult("", mid, 0.0, error="missing_api_key")
-        min_gap = self.min_gap if self.min_gap is not None else (
-            60.0 / self.cfg.openrouter_rpm if self.cfg.provider == "openrouter" else MIN_GAP_S.get(self.cfg.provider, 2.0))
+        min_gap = self.min_gap or 0.0         # no default gap; only the 10 requests/min cap
         wait = self._last + min_gap - time.time()
         if wait > 0:
             time.sleep(wait)
@@ -183,7 +216,8 @@ class AnthropicClient(LLMClient):
         o = _opts(cfg)
         self.url = o.get("base_url") or "https://api.anthropic.com/v1/messages"
         self.key = o.get("api_key") or _env(cfg, "ANTHROPIC_API_KEY")
-        self.min_gap = o.get("min_gap_s", 1.0)
+        self.min_gap = o.get("min_gap_s", 0.0)
+        self.limiter = RateLimiter(cfg.max_requests_per_min)
         self._last = 0.0
 
     def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
@@ -193,6 +227,7 @@ class AnthropicClient(LLMClient):
         wait = self._last + self.min_gap - time.time()
         if wait > 0:
             time.sleep(wait)
+        self.limiter.acquire()
         t0 = time.time()
         r = None
         self._last = time.time()
@@ -256,10 +291,11 @@ def forecast_to_decision(fc: dict, facts: dict, open_positions: list, cfg: Confi
 class ForecastClient(LLMClient):
     """Base for models that output a 60-minute forecast instead of a decision."""
     NAME = "forecast"
-    MIN_GAP = 5.0
+    MIN_GAP = 0.0                      # no fixed gap; only the 10 requests/min cap
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
+        self.limiter = RateLimiter(cfg.max_requests_per_min)
         self._last = 0.0
 
     def _key(self, env_name):
@@ -278,6 +314,7 @@ class ForecastClient(LLMClient):
         wait = self._last + self.MIN_GAP - time.time()
         if wait > 0:
             time.sleep(wait)
+        self.limiter.acquire()
         t0 = time.time()
         try:
             summary = user.split("SUMMARY:")[1].split("\nCANDLES_1M")[0].strip()

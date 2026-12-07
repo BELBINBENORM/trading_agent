@@ -300,3 +300,83 @@ def test_stub_pipeline_runs(tmp_path):
     import store
     assert os.path.exists(store.path(cfg.log_dir, cfg.symbol, "single", "decisions"))      # single-file log, inside tmp_path
     assert str(tmp_path) in jp and not os.path.exists("logs") and not os.path.exists("state")
+
+
+# ---- request cap: max 10 per minute, no fixed gap
+def test_rate_limiter_caps_requests_per_window(monkeypatch):
+    from llm_client import RateLimiter
+    now, slept = [1000.0], []
+    monkeypatch.setattr("llm_client.time.time", lambda: now[0])
+    def fake_sleep(s): slept.append(s); now[0] += s
+    monkeypatch.setattr("llm_client.time.sleep", fake_sleep)
+    rl = RateLimiter(10, 60.0)
+    for _ in range(10):
+        assert rl.acquire() == 0.0               # first 10 go out at once: no minimum gap
+    assert slept == []
+    w = rl.acquire()                             # the 11th waits until the oldest leaves the 60 s window
+    assert 59.9 < w < 60.1 and len(slept) == 1
+    times = list(rl.t)
+    assert all(b - a < 61 for a, b in zip(times, times[1:])) and len(times) <= 10
+    assert RateLimiter(0).acquire() == 0.0       # 0 = cap off
+
+
+def test_clients_have_no_default_gap_and_share_the_cap(monkeypatch):
+    c, sent = groq_client(monkeypatch, [FakeResp(400, text="bad"), FakeResp(200, ok_body("{}"))])
+    c.min_gap = None                             # the real default
+    slept = []
+    monkeypatch.setattr("llm_client.time.sleep", lambda s: slept.append(s))
+    c.complete("s", "u")
+    assert slept == [] and len(c.limiter.t) == 2  # the 400 fallback is a second request and is counted
+    assert CFG.max_requests_per_min == 10 and CFG.heartbeat_min == 30 and CFG.wake_gap_min == 0
+
+
+# ---- trail_<id> call: code moved a trailing stop -> model is told and asked about the next trade
+def test_trail_call_notes_budget_and_keeps_wake():
+    from triggers import TriggerEngine
+    e = TriggerEngine(CFG)
+    e.wake = [{"type": "price_above", "value": 1.0}]
+    m = {"id": "P1", "side": "long", "old_stop": 99.6, "new_stop": 100.2, "entry": 100.0, "pnl_bps": 30.0, "peak_bps": 40.0, "locked_bps": 20.0}
+    ctx = {}
+    names = e.trail_call(TS, ctx, [m], [], slots=(1, 3))
+    assert names == ["trail_P1"] and e.fired_today[TS.date()] == 1 and len(e.wake) == 1
+    assert "moved the trailing stop" in ctx["call_notes"][0] and "99.60 -> 100.20" in ctx["call_notes"][0]
+    assert "do not have to wait" in ctx["call_notes"][1] and "1 of 3" in ctx["call_notes"][1]
+    # rides along with another call without a second budget unit; ignores gap and hourly cap
+    e.fired_hour[TS.floor("h")] = 99
+    assert e.trail_call(TS, {}, [m], ["heartbeat"]) == ["trail_P1", "heartbeat"] and e.fired_today[TS.date()] == 1
+    # reserve exhausted and nothing else calling: no call
+    e.fired_today[TS.date()] = CFG.max_triggers_per_day + CFG.review_reserve_calls
+    assert e.trail_call(TS, {}, [m], []) == []
+
+
+def test_open_risk_ignores_locked_profit_so_trades_can_overlap(tmp_path):
+    from risk import open_risk_bps
+    locked = {"side": "long", "entry_raw": 100.0, "stop_px": 100.2, "stop_bps": 60.0, "unrealised_bps": 30.0}
+    assert open_risk_bps(locked) == 0.0
+    losing = {"side": "short", "entry_raw": 100.0, "stop_px": 100.4, "stop_bps": 40.0}
+    assert open_risk_bps(losing) == pytest.approx(40.0)
+    assert open_risk_bps({"side": "long", "entry_raw": None, "stop_px": 99.0, "stop_bps": 55.0}) == 55.0
+    # three trades with 60 bps stops would use 180 > 150 budget; with locked profit a 4th-slot-style new trade is still allowed
+    opens = [dict(locked, id="P1"), dict(locked, id="P2")]
+    d = Decision(action="long", target_price=90200.0, invalidation_price=89800.0, confidence=0.6, thesis="x")
+    ok, why, _, _ = gate(d, CTX, opens, st(tmp_path), TS)
+    assert ok, why
+
+
+def test_runner_calls_model_on_trailing_stop_move_and_allows_overlap(tmp_path):
+    """stub model; long trade runs up, code trails the stop -> a trail_<id> call is logged with the note"""
+    import store
+    from run_shadow import ShadowRunner
+    cfg = replace(CFG, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
+                  log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
+    r = ShadowRunner(cfg, "tc")
+    df = mt5_feed.synthetic(days=3, seed=5)
+    for i in range(1500, len(df)):
+        r.step(df, i)
+    rows = store.read_rows(r.journal.decisions_path)
+    trail_calls = [d for d in rows if any(n.startswith("trail_") for n in d["triggers"])]
+    assert trail_calls, "a code-moved trailing stop must produce a trail_<id> call"
+    # one call per bar at most, and trail calls never feed the baselines (no baseline trade has a trail_ setup)
+    ts = [d["ts"] for d in trail_calls]
+    assert len(ts) == len(set(ts))
+    assert not [t for b in r.base_books.values() for t in b.trades if str(t.get("setup", "")).startswith("trail_")]

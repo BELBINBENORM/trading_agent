@@ -42,9 +42,10 @@ class Book:
     def __init__(self):
         self.open, self.trades = [], []
         self.tightened = []          # open positions whose stop was tightened by the trailing rule on the last bar
+        self.tight_prev = {}         # position id -> the stop it had BEFORE that bar
 
     def advance(self, ts, bar):
-        still, self.tightened = [], []
+        still, self.tightened, self.tight_prev = [], [], {}
         for p in self.open:
             before = p["stop_px"]
             t = sc.advance(p, ts, bar)
@@ -55,6 +56,7 @@ class Book:
                 still.append(p)
                 if p["stop_by"] == "trail" and p["stop_px"] != before:
                     self.tightened.append(p)
+                    self.tight_prev[p["id"]] = before
         self.open = still
 
 
@@ -83,6 +85,7 @@ class ShadowRunner:
         # same agent decisions replayed: wider fixed stops (agent_stopNN) and trailing stops (trailNN: agent's own stop + trail)
         self.variant_books = {k: Book() for k in (*self.variant_stops, *self.variant_trails)}
         self.closed_pending = []                 # trades closed by code that still need their closed_<id> call
+        self.trail_pending = {}                  # position id -> {old_stop, ts}: trailing stops moved by code that still need a trail_<id> call
         self.retry_seq, self._stop_pending, self._retry_delay_s = 0, False, None
         self.health = Health(cfg)
         self.rng = np.random.default_rng(cfg.shadow_seed)
@@ -288,7 +291,7 @@ class ShadowRunner:
         decided = {d2.position_id for d2, _, _ in results if d2.position_id}
         for n in names:                                   # review calls where the model said nothing about the trade
             for p in self.agent_book.open:
-                if n.endswith(f"_{p['id']}") and not n.startswith("move_") and p["id"] not in decided:
+                if n.endswith(f"_{p['id']}") and not n.startswith(("move_", "trail_")) and p["id"] not in decided:
                     self._log_review(p, ts, "hold", "(no comment)")
                     p["reviewed"] = True
                     p["next_check_at"] = None
@@ -301,7 +304,8 @@ class ShadowRunner:
             delay = self.health.fail(ts, plan.error, meta.get("retry_after_s"))
         self._store_wake(plan, ts, ctx["price"], delay)
         self._log_call(ts, names, plan, meta, results, ctx, attempt, note)
-        if self.mode != "running" or "user_stop" in names or all(n.startswith("closed_") for n in names):
+        entry_names = [n for n in names if not n.startswith(("closed_", "trail_"))]     # code-exit / trailing-stop calls are not entry events
+        if self.mode != "running" or "user_stop" in names or not entry_names:
             return
         # baselines on the same call event
         for k, fn in bl.BASELINES.items():
@@ -313,7 +317,7 @@ class ShadowRunner:
                 continue
             self.pid += 1
             b.open.append(sc.new_position(f"B{self.pid}", side, ctx["price"], bl.BASELINE_STOP_BPS,
-                                          bl.BASELINE_HORIZON_MIN, k, names[0], ts, self.cfg))
+                                          bl.BASELINE_HORIZON_MIN, k, entry_names[0], ts, self.cfg))
 
     def step(self, df, i):
         """Process closed bar i: settle positions on it, then maybe wake the agent."""
@@ -330,6 +334,12 @@ class ShadowRunner:
         if self.executor:                                # live trailing: move the stop on the MT5 order
             for p in self.agent_book.tightened:
                 self.executor.modify_stop(p["id"], p["stop_px"])
+        if self.cfg.trail_call_enabled:                  # CODE moved a trailing stop: remember it, the model is told on this bar
+            for p in self.agent_book.tightened:
+                told = p.setdefault("told_stop", self.agent_book.tight_prev.get(p["id"], p["stop_px"]))
+                if abs(p["stop_px"] - told) / p["entry_raw"] * 1e4 < self.cfg.trail_call_min_step_bps:
+                    continue
+                self.trail_pending.setdefault(p["id"], {"old_stop": told, "ts": ts})
         for k, b in self.base_books.items():
             for t in b.advance(ts, bar):
                 self.journal.log_baseline(k, t)
@@ -350,6 +360,7 @@ class ShadowRunner:
         # 3) decisions as of this bar's close
         if self.mode != "running":
             self.closed_pending.clear()                   # no re-entry calls while winding down
+            self.trail_pending.clear()
         self.closed_pending = [t for t in self.closed_pending
                                if (ts - t["exit_ts"]).total_seconds() / 60 <= self.cfg.closed_call_max_age_min]
         if not self.health.can_call(ts):                  # backing off / DEGRADED / key problem: no call (probe time not reached)
@@ -361,8 +372,32 @@ class ShadowRunner:
         if self.closed_pending:
             names = self.trig.closed_call(ts, ctx, self.closed_pending, float(bar["close"]), names)
             self.closed_pending = []
+        if self.trail_pending:
+            names = self._trail_call(ts, ctx, names)
         if names:
             self._run_call(df, i, ctx, names)
+
+    def _trail_call(self, ts, ctx, names):
+        """tell the model that code moved trailing stop(s) and ask about the next trade (overlapping trading)"""
+        live = {p["id"]: p for p in self.agent_book.open if p.get("entry_raw") is not None}
+        moved = []
+        for pid, e in list(self.trail_pending.items()):
+            p = live.get(pid)
+            if p is None or (ts - e["ts"]).total_seconds() / 60 > self.cfg.closed_call_max_age_min:
+                del self.trail_pending[pid]                  # closed meanwhile (closed_ call covers it) or too old
+                continue
+            sgn = 1 if p["side"] == "long" else -1
+            moved.append({"id": pid, "side": p["side"], "old_stop": e["old_stop"], "new_stop": p["stop_px"], "entry": p["entry_raw"],
+                          "pnl_bps": p["unrealised_bps"], "peak_bps": p["mfe_bps"],
+                          "locked_bps": sgn * (p["stop_px"] / p["entry_raw"] - 1) * 1e4})
+        if not moved:
+            return names
+        out = self.trig.trail_call(ts, ctx, moved, names, slots=(len(self.agent_book.open), self.cfg.max_open_positions))
+        if out is not names and len(out) > len(names):       # a call is made: the model has now heard about these stops
+            for m in moved:
+                live[m["id"]]["told_stop"] = m["new_stop"]
+            self.trail_pending.clear()
+        return out
 
     def finish(self):
         rep = build_report(self.run_id, self.agent_book.trades,

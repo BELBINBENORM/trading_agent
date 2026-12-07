@@ -73,6 +73,16 @@ def stop_bps_from(decision: Decision, price: float, cfg=CFG) -> float:
     return min(max(raw, cfg.min_stop_bps), cfg.max_stop_bps)
 
 
+def open_risk_bps(p) -> float:
+    """bps still at risk on an open trade = distance from entry to its CURRENT stop on the losing side.
+    A trailing / tightened stop that already locks profit leaves 0 risk, so it no longer blocks an overlapping trade.
+    A trade not filled yet uses its planned stop distance."""
+    if p.get("entry_raw") and p.get("stop_px"):
+        sgn = 1 if p["side"] == "long" else -1
+        return max(0.0, -sgn * (p["stop_px"] / p["entry_raw"] - 1) * 1e4)
+    return p["stop_bps"]
+
+
 def in_news_window(ts, cfg=CFG):
     return any(pd.Timestamp(s) <= ts <= pd.Timestamp(e) for s, e in cfg.news_windows_utc)
 
@@ -111,7 +121,7 @@ def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState,
     if gain_bps < cfg.min_target_bps:
         return False, "target_too_small", decision, None
     sb = stop_bps_from(decision, px, cfg)
-    open_risk = sum(p["stop_bps"] for p in open_positions)
+    open_risk = sum(open_risk_bps(p) for p in open_positions)
     budget = cfg.daily_loss_limit_bps + state.s["realised_bps"]
     if open_risk + sb > budget:
         return False, "total_risk_over_limit", decision, None

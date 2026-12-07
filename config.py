@@ -23,7 +23,7 @@ def _load_symbol_env():
 
 _load_symbol_env()
 
-PROMPT_VERSION = "p4.2"
+PROMPT_VERSION = "p4.3"
 
 
 def _load_agents_from_env():
@@ -71,6 +71,9 @@ class Config:
     model_id: str = os.getenv("LLM_MODEL", "stub-v1")
     llm_timeout_s: float = 30.0
     llm_max_retries: int = 1               # failed requests count against free limits
+    # HARD cap on HTTP requests per agent (per model client) in any rolling 60 s, retries included. The client waits
+    # when the cap is reached. There is NO fixed minimum gap between two requests any more (0 = cap off).
+    max_requests_per_min: int = 10
     openrouter_rpm: int = 20
 
     # --- symbols traded at the same time in ONE process: (symbol, round-trip cost bps, EMA100 stretch trigger bps)
@@ -123,12 +126,16 @@ class Config:
     move_min_bps: float = 6.0              # ... and |move| >= this (about 2x the round-trip cost)
     move_rearm_frac: float = 0.6           # after firing, wait until |move| falls below 0.6 x threshold
     max_calls_per_hour: int = 8            # entry-call cap per hour so the daily budget is not spent early
+    # trailing-stop call: when CODE moves a trailing stop up (long) / down (short) the model is called at once (trigger trail_<id>),
+    # told what moved, and asked about that trade AND about a new overlapping trade (no waiting for the old one to close)
+    trail_call_enabled: bool = True
+    trail_call_min_step_bps: float = 0.0   # only call when the stop moved at least this many bps since the model last heard (0 = every move)
     review_adverse_frac: float = 0.5       # re-ask the model when the trade is this share of the way to its stop
     review_max_per_position: int = 3       # at most N re-asks per open trade
     review_gap_min: int = 5                # min minutes between re-asks of the same trade
-    review_reserve_calls: int = 20         # extra daily calls that only reviews of open trades may use
-    heartbeat_min: int = 60                # safety floor: call when nothing has woken the model for N minutes (0 = off)
-    wake_gap_min: int = 3                  # min minutes between calls when the model's own wake condition fires
+    review_reserve_calls: int = 60         # extra daily calls that only reviews / closed_ / trail_ calls of open trades may use
+    heartbeat_min: int = 30                # safety floor: call when nothing has woken the model for N minutes (0 = off)
+    wake_gap_min: int = 0                  # min minutes between calls when the model's own wake condition fires (0 = none; the 10 requests/min cap still applies)
     wake_expire_min: int = 240             # wake conditions the model sets expire after this long
     wake_max_conditions: int = 5
     loss_history_n: int = 5                # the model's own last N losing trades (same stock) are sent with every call; 0 = off
