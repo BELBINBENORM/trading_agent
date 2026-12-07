@@ -165,7 +165,7 @@ class Dashboard:
         """all rows of the ONE file of this agent and kind (cached by file size)"""
         path = store.path(self.cfg.log_dir, self.cfg.symbol, name, kind)
         if not os.path.exists(path):
-            return []
+            return {}                      # new agent, no log file yet (callers expect a dict by section_id)
         key = (path, os.path.getsize(path))
         if key not in self._cache:
             self._cache = {k: v for k, v in self._cache.items() if k[0] != path}
