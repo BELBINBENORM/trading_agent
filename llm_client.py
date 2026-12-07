@@ -105,10 +105,11 @@ class OpenAICompatClient(LLMClient):
         "openrouter": "https://openrouter.ai/api/v1/chat/completions",
         "openai": "https://api.openai.com/v1/chat/completions",
         "cloudflare": "https://api.cloudflare.com/client/v4/accounts/{acct}/ai/v1/chat/completions",
+        "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",   # Google AI Studio chat models
         "custom": "",
     }
     KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY", "openai": "OPENAI_API_KEY",
-            "cloudflare": "CLOUDFLARE_API_TOKEN", "custom": "CUSTOM_API_KEY"}
+            "cloudflare": "CLOUDFLARE_API_TOKEN", "custom": "CUSTOM_API_KEY", "gemini": "GEMINI_API_KEY"}
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -116,6 +117,8 @@ class OpenAICompatClient(LLMClient):
         acct = o.get("account_id") or _env(cfg, "CLOUDFLARE_ACCOUNT_ID")
         self.url = (o.get("base_url") or self.URLS[cfg.provider]).format(acct=acct)
         self.key = o.get("api_key") or _env(cfg, self.KEYS[cfg.provider])
+        if not self.key and "generativelanguage.googleapis.com" in self.url:
+            self.key = _env(cfg, "GEMINI_API_KEY")       # Google AI Studio models: same per-symbol key as the gemini agent
         if not self.url or (cfg.provider == "cloudflare" and not acct):
             self.key = ""        # reported as missing_api_key
         self.min_gap = o.get("min_gap_s")
@@ -150,6 +153,11 @@ class OpenAICompatClient(LLMClient):
             if r.status_code == 400 and self.extra:         # optional params rejected: retry once WITHOUT them, only now
                 self._last = time.time()
                 r = self._post(base)
+            if (r.status_code == 400 and self.cfg.provider == "gemini"
+                    and re.search(r"instruction|system|developer", r.text or "", re.I)):
+                # some Gemma models on Google AI Studio reject a system message: ONE retry with it folded into the user message
+                self._last = time.time()
+                r = self._post({**base, "messages": [{"role": "user", "content": f"{system}\n\n{user}"}]})
             if r.status_code == 200:
                 j = r.json()
                 j = j.get("result", j)
@@ -363,12 +371,12 @@ class GeminiClient(ForecastClient):
 def make_client(cfg: Config = CFG) -> LLMClient:
     if cfg.provider == "stub":
         return StubClient(cfg.model_id)
-    if cfg.provider in OpenAICompatClient.URLS:
+    if cfg.provider == "gemini" and cfg.model_id.startswith("gemini-decision"):
+        return GeminiClient(cfg)               # forecast model (Decisions API)
+    if cfg.provider in OpenAICompatClient.URLS:   # includes provider=gemini for Google AI Studio chat models (gemma, gemini-*-flash-lite)
         return OpenAICompatClient(cfg)
     if cfg.provider == "anthropic":
         return AnthropicClient(cfg)
     if cfg.provider == "clairic":
         return ClairicClient(cfg)
-    if cfg.provider == "gemini":
-        return GeminiClient(cfg)
     raise ValueError(f"unknown provider {cfg.provider}")

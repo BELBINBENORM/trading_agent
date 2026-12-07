@@ -27,13 +27,13 @@ PROMPT_VERSION = "p4.2"
 
 
 def _load_agents_from_env():
-    """AGENT1_..AGENT9_ in .env define the agents (any provider/model, change any time).
+    """AGENT1_..AGENT19_ in .env define the agents (any provider/model, change any time).
     Returns (agents tuple of (name, provider, model_id), options dict by agent name).
     No AGENTn_PROVIDER set -> the built-in default roster of 5."""
     import json as _json
     import re as _re
     agents, opts = [], {}
-    for n in range(1, 10):
+    for n in range(1, 20):
         g = lambda k, d="": os.getenv(f"AGENT{n}_{k}", d).strip()
         prov, model = g("PROVIDER").lower(), g("MODEL")
         if not prov or g("ENABLED", "1").lower() in ("0", "false", "no", "off"):
