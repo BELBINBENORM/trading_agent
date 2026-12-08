@@ -13,6 +13,7 @@ class Journal:
         Without it: the old one-file-per-run naming."""
         os.makedirs(cfg.log_dir, exist_ok=True)
         self.section_id, self.symbol, self.agent = section_id, symbol, agent
+        self.tag = {"experiment_id": cfg.experiment_id, "is_stub": str(cfg.model_id).startswith("stub")}
         if section_id is not None:
             self.decisions_path = store.path(cfg.log_dir, symbol, agent, "decisions")
             self.trades_path = store.path(cfg.log_dir, symbol, agent, "trades")
@@ -24,6 +25,7 @@ class Journal:
         self.trades = []
 
     def _w(self, path, row):
+        row = {**self.tag, **row}
         if self.section_id is not None:
             store.append(path, self.section_id, self.symbol, self.agent, row)
         else:

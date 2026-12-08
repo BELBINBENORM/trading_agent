@@ -30,7 +30,7 @@ from data import mt5_feed
 from journal import Journal
 from llm_client import make_client
 from report import build_report, write_report
-from risk import DailyState, gate
+from risk import DailyState, gate, stop_source
 from triggers import TriggerEngine
 
 WARMUP = 1500
@@ -76,7 +76,7 @@ class ShadowRunner:
         self.state = DailyState(cfg, store.path(cfg.state_dir, cfg.symbol, self.agent, "state", "json"), section_id=base)
         self.journal = Journal(self.run_id, cfg, section_id=base, symbol=cfg.symbol, agent=self.agent)
         # user Start / Stop: running | stopping (winding down open trades) | stopped | cooling (start requested, waiting)
-        self.mode, self.cool_until, self.cool_min, self._cmd = "running", None, None, None
+        self.mode, self.cool_until, self.cool_min, self._cmd = ("stopped" if cfg.start_stopped else "running"), None, None, None
         self.trig = TriggerEngine(cfg)
         self.agent_book = Book()
         self.base_books = {k: Book() for k in bl.BASELINES}
@@ -134,10 +134,9 @@ class ShadowRunner:
             self.pid += 1
             pos = sc.new_position(f"P{self.pid}", d2.action, px, sb, self.cfg.max_hold_min, d2.thesis, names[0], ts,
                                   self.cfg, target_px=d2.target_price, expected_min=d2.horizon_min, next_check_at=nxt,
-                                  trail_lock=self.cfg.trail_live_lock)      # None = the real book does not trail
+                                  trail_lock=self.cfg.trail_live_lock, lots=d2.lots or None)      # None = the real book does not trail
             pos["reviews"] = []
-            raw = abs(d2.invalidation_price / px - 1) * 1e4 if d2.invalidation_price > 0 else None
-            src = "model" if raw is not None and self.cfg.min_stop_bps <= raw <= self.cfg.max_stop_bps else "code"   # code = gate clamped it
+            src = stop_source(d2, px, self.cfg, ctx)          # model | vol_floor | clamp
             pos["stop_src"] = src
             self.agent_book.open.append(pos)
             for k, vb in self.variant_books.items():     # shadow-only mirrors: wider stop, or the agent's stop + trailing
@@ -145,9 +144,9 @@ class ShadowRunner:
                                                self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
                                                target_px=d2.target_price, expected_min=d2.horizon_min,
                                                trail_lock=self.variant_trails.get(k),
-                                               stop_src="code" if k in self.variant_stops else src))
+                                               stop_src="code" if k in self.variant_stops else src, lots=pos["lots"]))
             if self.executor:
-                self.executor.open(pos["id"], d2.action, sb)
+                self.executor.open(pos["id"], d2.action, sb, pos["lots"])
             return
         if not approved or d2.action not in ("close", "update", "hold"):
             return
@@ -544,12 +543,24 @@ def main():
         symbols = [a.symbol]
     else:
         symbols = list(base.default_symbols)
+    skipped = [s for s in symbols if s in base.inactive_symbols]
+    if skipped:
+        print(f"[config] inactive in .env (BTCUSD / GOLD = inactive), NOT loaded: {skipped}")
+    symbols = [s for s in symbols if s not in base.inactive_symbols]
+    if not symbols:
+        ap.error("no active symbol: set BTCUSD=active in .env")
     if a.source != "mt5" or a.single:          # synthetic/csv replay and the old single mode: first symbol only
         symbols = symbols[:1]
     if len(symbols) == 1 and (a.cost_bps or a.stretch_bps):
         c0, s0 = settings.get(symbols[0], (None, None))
         settings[symbols[0]] = (a.cost_bps or c0, a.stretch_bps or s0)
     rid = time.strftime("%Y%m%d_%H%M%S")
+    import hashlib
+    from config import PROMPT_VERSION
+    print(f"[run] prompt {PROMPT_VERSION} | experiment {base.experiment_id or '-'} | config {hashlib.sha1(repr(base).encode()).hexdigest()[:8]}"
+          f" | risk/trade ${base.risk_per_trade_usd:g} | stops {base.min_stop_bps:g}-{base.max_stop_bps:g} bps | all agents start STOPPED (press Start)")
+    if base.frozen_prompt_version and base.frozen_prompt_version != PROMPT_VERSION:
+        print(f"[run] WARNING: prompt {PROMPT_VERSION} is NOT the frozen version {base.frozen_prompt_version}: results are not comparable")
     names = [x.strip() for x in a.agents.split(",")] if a.agents else None
     markets = {}                                # symbol -> dict(cfg, r, df, last, executors)
     for k, sym in enumerate(symbols):
@@ -584,6 +595,7 @@ def main():
     if a.dashboard:
         from dashboard import Hub
         hub = Hub(started=t_start)
+        hub.inactive = list(base.inactive_symbols)
         for sym, m in markets.items():
             hub.add(sym, m["r"].agents if not a.single else {"single": m["r"]}, m["cfg"], rid,
                     runner=None if a.single else m["r"])

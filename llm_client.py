@@ -28,12 +28,29 @@ class LLMResult:
     raw: str = ""                           # first 300 chars of the answer
     http_body: str = ""                     # first 300 chars of an error body
     finish_reason: Optional[str] = None
-    retry_after_s: Optional[float] = None   # from the Retry-After header
+    retry_after_s: Optional[float] = None   # from the Retry-After header (or the "try again in 5m52s" text)
+    rl_remaining_tokens: Optional[int] = None   # x-ratelimit-remaining-tokens header when the provider sends it
 
 
 def _retry_after(r) -> Optional[float]:
     try:
         return float(r.headers.get("retry-after"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _parse_wait(text) -> Optional[float]:
+    """Groq-style 'Please try again in 5m52.08s' / '1h2m3s' / '9.5s' -> seconds"""
+    m = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(\d+(?:\.\d+)?)s", text or "")
+    if not m:
+        return None
+    h, mi, s = m.groups()
+    return int(h or 0) * 3600 + int(mi or 0) * 60 + float(s)
+
+
+def _rl_tokens(r) -> Optional[int]:
+    try:
+        return int(float(r.headers.get("x-ratelimit-remaining-tokens")))
     except (TypeError, ValueError, AttributeError):
         return None
 
@@ -159,13 +176,15 @@ class OpenAICompatClient(LLMClient):
         if cfg.provider == "groq" and "gpt-oss" in cfg.model_id and "extra" not in o:
             self.extra["include_reasoning"] = False          # hidden reasoning: content is never empty
         # AGENTn_MAX_TOKENS; default 3000 for gpt-oss (reasoning tokens count), else 1500
-        self.max_tokens = int(o.get("max_tokens") or (3000 if "gpt-oss" in cfg.model_id else 1500))
+        self_default = 3000 if "gpt-oss" in cfg.model_id else 900 if (cfg.provider == "groq" and "qwen" in cfg.model_id) else 1500   # qwen on Groq: OTPM limit 1000
+        self.max_tokens = int(o.get("max_tokens") or self_default)
+        self.timeout = float(o.get("timeout_s") or cfg.llm_timeout_s)
         self._last = 0.0
 
     def _post(self, payload):
         self.limiter.acquire()               # every HTTP request (retries and the 400 fallbacks too) counts toward the 10/min cap
         return requests.post(self.url, headers={"Authorization": f"Bearer {self.key}"},
-                             json=payload, timeout=self.cfg.llm_timeout_s)
+                             json=payload, timeout=self.timeout)
 
     def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
         """ONE attempt. Retries (different prompt, backoff, Retry-After) are decided by the runner, never here."""
@@ -191,18 +210,27 @@ class OpenAICompatClient(LLMClient):
                 # some Gemma models on Google AI Studio reject a system message: ONE retry with it folded into the user message
                 self._last = time.time()
                 r = self._post({**base, "messages": [{"role": "user", "content": f"{system}\n\n{user}"}]})
-            if r.status_code == 200:
+            def _answer(r):
                 j = r.json()
                 j = j.get("result", j)
                 ch = j["choices"][0]
                 txt = ch["message"].get("content") or ""
                 txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
-                fin = ch.get("finish_reason")
+                return txt, ch.get("finish_reason")
+
+            if r.status_code == 200:
+                txt, fin = _answer(r)
+                if not txt.strip() and "response_format" in self.extra:      # empty answer: ONE retry without JSON mode
+                    self._last = time.time()
+                    r = self._post({**base, **{k: v for k, v in self.extra.items() if k != "response_format"}})
+                    if r.status_code == 200:
+                        txt, fin = _answer(r)
                 err = None if txt.strip() else ("truncated_length" if fin == "length" else "empty_content")
                 return LLMResult(txt, mid, time.time() - t0, error=err, raw=txt[:300], finish_reason=fin,
-                                 http_body="" if err is None else (r.text or "")[:300])
+                                 http_body="" if err is None else (r.text or "")[:300], rl_remaining_tokens=_rl_tokens(r))
             return LLMResult("", mid, time.time() - t0, error=f"http_{r.status_code}",
-                             http_body=(r.text or "")[:300], retry_after_s=_retry_after(r))
+                             http_body=(r.text or "")[:300], retry_after_s=_retry_after(r) or _parse_wait(r.text),
+                             rl_remaining_tokens=_rl_tokens(r))
         except Exception as e:
             body = (r.text if r is not None else str(e)) or ""
             return LLMResult("", mid, time.time() - t0, error=f"exc_{type(e).__name__}", http_body=body[:300])
@@ -405,7 +433,34 @@ class GeminiClient(ForecastClient):
                 "exp_bps": sum(d[k] * bk[k][0] for k in bk)}
 
 
+class FallbackClient(LLMClient):
+    """Primary model; when it is rate-limited / overloaded / timing out, ONE call goes to the fallback model
+    (AGENTn_FALLBACK_PROVIDER / _MODEL). The result carries the model_id that really answered."""
+    SWITCH = ("http_429", "http_503", "http_500", "http_502", "http_504", "exc_ReadTimeout", "exc_ConnectTimeout", "empty_content")
+
+    def __init__(self, primary: LLMClient, fallback: LLMClient):
+        self.primary, self.fallback, self.cfg = primary, fallback, getattr(primary, "cfg", None)
+
+    def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
+        res = self.primary.complete(system, user, temperature)
+        if res.error in self.SWITCH:
+            res2 = self.fallback.complete(system, user, temperature)
+            if not res2.error:
+                return res2
+        return res
+
+
 def make_client(cfg: Config = CFG) -> LLMClient:
+    primary = _make_one(cfg)
+    o = _opts(cfg)
+    if o.get("fallback_provider") and o.get("fallback_model") and cfg.provider != "stub":
+        from dataclasses import replace as _rep
+        fb = _rep(cfg, provider=o["fallback_provider"], model_id=o["fallback_model"], agent_name="")   # own keys, no primary options
+        return FallbackClient(primary, _make_one(fb))
+    return primary
+
+
+def _make_one(cfg: Config) -> LLMClient:
     if cfg.provider == "stub":
         return StubClient(cfg.model_id)
     if cfg.provider == "gemini" and cfg.model_id.startswith("gemini-decision"):

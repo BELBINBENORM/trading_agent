@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 import store
+from config import CFG
 
 
 def non_overlapping(trades):
@@ -45,7 +46,9 @@ def trade_stats(trades):
     byday = {}
     for t in trades:
         byday[t["exit_ts"].date()] = byday.get(t["exit_ts"].date(), 0) + t["net_bps"]
+    gross = [t["gross_bps"] for t in nov if t.get("gross_bps") is not None]
     return {"n_trades_all": len(trades), "n_trades_nonoverlap": len(nov),
+            "mean_gross_bps": float(np.mean(gross)) if gross else float("nan"),
             "mean_net_bps": mean, "ci95_lo": lo, "ci95_hi": hi, "t_stat": tstat,
             "win_rate": float((v > 0).mean()) if len(v) else float("nan"),
             "worst_day_bps": float(min(byday.values())) if byday else 0.0,
@@ -83,6 +86,9 @@ def _verdict(r):
     n = r["agent"]["n_trades_nonoverlap"]
     if n < 30:
         return f"INSUFFICIENT DATA ({n} non-overlapping trades). Pipeline check only; not evidence."
+    need = CFG.min_trades_for_verdict
+    if n < need:
+        return f"UNDERPOWERED ({n} non-overlapping trades, need {need}). Not evidence of an edge or of no edge."
     if all(r["beats_baseline_point_est"].values()) and r["ci_excludes_zero"]:
         return "PROMISING: beats all baselines on point estimate and CI excludes 0. Extend run; do not go live."
     return "NOT PASSING: does not clear the pass bar. Per the kill rule, stop before paying for an API key if this holds after the shadow phase."
@@ -122,6 +128,7 @@ def write_report(rep, report_dir, symbol=None, agent=None, section_id=None):
         for k, v in rep["agent_stop_variants"].items():
             lines.append(f"| {k} | {v['n_trades_nonoverlap']} | {_f(v['mean_net_bps'])} | "
                          f"[{_f(v.get('ci95_lo'))}, {_f(v.get('ci95_hi'))}] | {_f(v.get('t_stat'))} | {_f(v.get('win_rate'))} |")
+    lines += ["", f"Gross edge {_f(a.get('mean_gross_bps'))} bps per trade vs cost assumption {rep['round_trip_cost_bps']} bps (net {_f(a['mean_net_bps'])})."]
     lines += ["", f"Worst day {_f(a['worst_day_bps'])} bps · max drawdown {_f(a['max_drawdown_bps'])} bps · win rate {_f(a['win_rate'])}",
               "", "_Demo/shadow only. Not financial advice. Small samples cannot show a 2–3 bps edge (SE ≈ 4 bps at 150 trades)._"]
     mp = store.path(report_dir, symbol, agent, "report", "md") if single else os.path.join(report_dir, f"{rep['run_id']}.md")

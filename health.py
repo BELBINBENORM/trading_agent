@@ -1,5 +1,7 @@
 """Per-agent LLM health: backoff on failed calls, DEGRADED state, key/credit pause. One failed CALL = one failure
 (a call's own immediate retries do not count extra). Reset on the first valid answer."""
+import random
+
 import pandas as pd
 
 HARD = ("http_401", "http_402", "http_403", "missing_api_key")
@@ -8,6 +10,7 @@ HARD = ("http_401", "http_402", "http_403", "missing_api_key")
 class Health:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.rng = random.Random(cfg.shadow_seed)
         self.reset()
 
     def reset(self):
@@ -32,6 +35,9 @@ class Health:
         else:
             steps = c.backoff_min
             delay = steps[min(self.fails, len(steps)) - 1] * 60.0
+            j = getattr(c, "backoff_jitter", 0.0)
+            if j and not (str(error) == "http_429" and retry_after_s):
+                delay *= self.rng.uniform(1 - j, 1 + j)        # jitter: no synchronised retry storms after a 503
             if str(error) == "http_429" and retry_after_s:
                 delay = min(float(retry_after_s), c.max_retry_after_s)      # wait what the server asked, not the next bar
         if self.fails >= c.degraded_after:

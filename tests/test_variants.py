@@ -8,7 +8,7 @@ from data import mt5_feed
 
 def test_variants_mirror_agent_decisions_and_closed_calls(tmp_path):
     from run_shadow import ShadowRunner
-    cfg = replace(CFG, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
+    cfg = replace(CFG, start_stopped=False, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
                   log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
     r = ShadowRunner(cfg, "v")
     df = mt5_feed.synthetic(days=3, seed=5)

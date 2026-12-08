@@ -1,5 +1,6 @@
 """Portfolio-level risk gate. Code only; the agent cannot override it."""
 import json
+import math
 import os
 from datetime import date
 from dataclasses import replace
@@ -68,9 +69,35 @@ class DailyState:
         return bool(cu) and ts < pd.Timestamp(cu)
 
 
-def stop_bps_from(decision: Decision, price: float, cfg=CFG) -> float:
-    raw = abs(decision.invalidation_price / price - 1) * 1e4 if decision.invalidation_price > 0 else cfg.max_stop_bps
-    return min(max(raw, cfg.min_stop_bps), cfg.max_stop_bps)
+def _raw_stop_bps(decision, price, cfg):
+    return abs(decision.invalidation_price / price - 1) * 1e4 if decision.invalidation_price > 0 else cfg.max_stop_bps
+
+
+def stop_bps_from(decision: Decision, price: float, cfg=CFG, ctx=None) -> float:
+    """stop = clamp(max(model stop, vol floor), min_stop, max_stop); vol floor = vol_stop_mult x 60-min realised vol"""
+    floor = cfg.vol_stop_mult * float((ctx or {}).get("realized_vol_60m_bps") or 0.0)
+    return min(max(_raw_stop_bps(decision, price, cfg), floor, cfg.min_stop_bps), cfg.max_stop_bps)
+
+
+def stop_source(decision: Decision, price: float, cfg=CFG, ctx=None) -> str:
+    """who set the stop: model (its own stop was used), vol_floor (volatility floor widened it), clamp (min/max limit)"""
+    raw = _raw_stop_bps(decision, price, cfg)
+    floor = cfg.vol_stop_mult * float((ctx or {}).get("realized_vol_60m_bps") or 0.0)
+    if cfg.min_stop_bps <= raw <= cfg.max_stop_bps and raw >= floor:
+        return "model"
+    return "vol_floor" if floor > raw and floor >= cfg.min_stop_bps and floor <= cfg.max_stop_bps else "clamp"
+
+
+def lots_for(stop_bps: float, price: float, cfg=CFG):
+    """lots so that a stop-out loses about cfg.risk_per_trade_usd (rounded DOWN to the volume step, capped).
+    None when even the minimum volume risks more than the budget (e.g. gold at 0.01 lot)."""
+    per_lot = price * stop_bps / 1e4 * cfg.contract_size
+    if per_lot <= 0:
+        return None
+    lots = math.floor(cfg.risk_per_trade_usd / per_lot / cfg.volume_step + 1e-9) * cfg.volume_step
+    if lots < cfg.volume_min - 1e-12:
+        return None
+    return round(min(lots, cfg.size_hard_cap_lots), 8)
 
 
 def open_risk_bps(p) -> float:
@@ -120,10 +147,13 @@ def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState,
         return False, "target_wrong_side", decision, None
     if gain_bps < cfg.min_target_bps:
         return False, "target_too_small", decision, None
-    sb = stop_bps_from(decision, px, cfg)
+    sb = stop_bps_from(decision, px, cfg, ctx)
     open_risk = sum(open_risk_bps(p) for p in open_positions)
     budget = cfg.daily_loss_limit_bps + state.s["realised_bps"]
     if open_risk + sb > budget:
         return False, "total_risk_over_limit", decision, None
+    lots = lots_for(sb, px, cfg)
+    if lots is None:
+        return False, "min_lot_exceeds_risk", decision, None
     hz = int(min(max(decision.horizon_min, cfg.min_horizon_min), cfg.max_hold_min))
-    return True, "ok", replace(decision, horizon_min=hz), sb
+    return True, "ok", replace(decision, horizon_min=hz, lots=lots), sb

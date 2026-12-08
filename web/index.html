@@ -21,7 +21,7 @@ select{font:inherit;background:var(--surface);color:var(--ink);border:1px solid 
 .bar{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:6px 0 2px}.bar .t b{font-variant-numeric:tabular-nums}
 .ctl{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:5px 10px}
 .ctl button{font:inherit;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);padding:3px 10px;cursor:pointer}
-.ctl button:disabled{opacity:.35;cursor:default}.ctl .go{border-color:var(--up);color:var(--up)}.ctl .halt{border-color:var(--dn);color:var(--dn)}
+.ctl.off{opacity:.35}.ctl button:disabled{opacity:.35;cursor:default}.ctl .go{border-color:var(--up);color:var(--up)}.ctl .halt{border-color:var(--dn);color:var(--dn)}
 .chip{font-size:11px;font-weight:600;border-radius:999px;padding:2px 8px;border:1px solid var(--grid);color:var(--ink2)}
 .chip.run{color:var(--up);border-color:var(--up)}.chip.stp{color:var(--dn);border-color:var(--dn)}.chip.mid{color:#b9770e;border-color:#b9770e}
 tr.first td{background:var(--hl);border-top:2px solid var(--ink2)}
@@ -180,9 +180,9 @@ function lastCalled(c){const t=c.last_called||c.last_bar;if(!t)return"–";const
 const fmtDur=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),x=s%60,p=n=>String(n).padStart(2,"0");return(d?d+"d ":"")+p(h)+":"+p(m)+":"+p(x)};
 function tick(){if(!S||!S.started)return;const cur=Date.now()/1000-S.started;$("tcur").textContent=fmtDur(cur);$("tall").textContent=fmtDur(cur+(S.prev_seconds||0))}
 setInterval(tick,1000);
-function renderCtl(){const c=S.controls||{};$("ctl").innerHTML=Object.keys(c).map(sym=>{const st=c[sym],s=st.state;
-  const chip=s==="running"?'<span class="chip run">RUNNING</span>':s==="stopping"?`<span class="chip mid">STOPPING · ${st.open} open trade(s)</span>`:s==="cooling"?`<span class="chip mid">COOLING until ${st.cool_until?hm(st.cool_until)+" UTC":"…"}</span>`:'<span class="chip stp">STOPPED</span>';
-  return`<span class="ctl"><b>${esc(sym)}</b> ${chip}${st.pending?' <i class="sub">(working…)</i>':""}<button class="go" data-a="start" data-s="${esc(sym)}" ${s==="running"?"disabled":""}>${s==="stopping"?"Cancel stop":"Start"}</button><button class="halt" data-a="stop" data-s="${esc(sym)}" ${s==="stopped"||s==="stopping"?"disabled":""}>Stop</button></span>`}).join("")}
+function renderCtl(){const c=S.controls||{};$("ctl").innerHTML=Object.keys(c).map(sym=>{const st=c[sym],s=st.state,off=s==="inactive";
+  const chip=off?'<span class="chip stp">INACTIVE</span>':s==="running"?'<span class="chip run">RUNNING</span>':s==="stopping"?`<span class="chip mid">STOPPING · ${st.open} open trade(s)</span>`:s==="cooling"?`<span class="chip mid">COOLING until ${st.cool_until?hm(st.cool_until)+" UTC":"…"}</span>`:'<span class="chip stp">STOPPED</span>';
+  return`<span class="ctl${off?" off":""}"><b>${esc(sym)}</b> ${chip}${st.pending?' <i class="sub">(working…)</i>':""}<button class="go" data-a="start" data-s="${esc(sym)}" ${s==="running"||off?"disabled":""}>${s==="stopping"?"Cancel stop":"Start"}</button><button class="halt" data-a="stop" data-s="${esc(sym)}" ${s==="stopped"||s==="stopping"||off?"disabled":""}>Stop</button></span>`}).join("")+(Object.values(c).some(x=>x.state==="stopped")?'<span class="sub"> Trading stopped – press Start</span>':"")}
 $("ctl").onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)return;const sym=b.dataset.s,a=b.dataset.a;
   if(a==="stop"&&!confirm("Stop "+sym+"?\nModels with open trades are asked how to end them (stop point, cooling time). Models with no open trade are no longer called."))return;
   b.disabled=true;try{await fetch("/api/control",{method:"POST",body:JSON.stringify({symbol:sym,action:a})})}catch(err){}poll()};

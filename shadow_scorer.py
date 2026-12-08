@@ -13,7 +13,7 @@ def _leg_cost_bps(bar, cfg):
 
 
 def new_position(pid, side, decision_px, stop_bps, horizon_min, thesis, setup, decided_ts, cfg=CFG,
-                 target_px=None, expected_min=None, next_check_at=None, trail_lock=None, stop_src="code"):
+                 target_px=None, expected_min=None, next_check_at=None, trail_lock=None, stop_src="code", lots=None):
     sgn = 1 if side == "long" else -1
     return {"id": pid, "side": side, "decision_px": decision_px, "stop_bps": stop_bps,
             "stop_px": decision_px * (1 - sgn * stop_bps / 1e4), "horizon_min": horizon_min,
@@ -22,7 +22,7 @@ def new_position(pid, side, decision_px, stop_bps, horizon_min, thesis, setup, d
             "unrealised_bps": 0.0, "age_min": 0.0, "close_requested": False, "reviewed": False,
             "target_px": target_px, "expected_min": expected_min, "next_check_at": next_check_at,
             "trail_lock": trail_lock, "stop_by": "stop", "stop_src": stop_src,   # stop_src: model | code | safety          # stop_by: who set the current stop ("stop" or "trail")
-            "mfe_bps": 0.0, "mae_bps": 0.0, "peak_ts": None}
+            "mfe_bps": 0.0, "mae_bps": 0.0, "peak_ts": None, "lots": lots or cfg.size_lots}
 
 
 def mark(pos, price, ts):
@@ -36,6 +36,7 @@ def mark(pos, price, ts):
 def _finish(pos, exit_raw, exit_ts, bar, reason, cfg):
     sgn = 1 if pos["side"] == "long" else -1
     leg = _leg_cost_bps(bar, cfg)
+    lots = pos.get("lots") or cfg.size_lots
     exit_fill = exit_raw * (1 - sgn * leg / 1e4)
     net = sgn * (exit_fill / pos["entry_px"] - 1) * 1e4
     gross = sgn * (exit_raw / pos["entry_raw"] - 1) * 1e4
@@ -47,9 +48,9 @@ def _finish(pos, exit_raw, exit_ts, bar, reason, cfg):
             # mfe_bps >= 0: best excursion in favour; mae_bps <= 0: worst excursion against (bar highs / lows vs entry)
             "mfe_bps": pos.get("mfe_bps", 0.0), "mae_bps": pos.get("mae_bps", 0.0),
             "peak_ts": pos.get("peak_ts"), "trail_lock": pos.get("trail_lock"),
-            "lots": cfg.size_lots,
-            "invested_usd": pos["entry_raw"] * cfg.contract_size * cfg.size_lots / cfg.leverage,   # margin put in
-            "pnl_usd": net / 1e4 * pos["entry_raw"] * cfg.contract_size * cfg.size_lots,   # net result in USD
+            "lots": lots,
+            "invested_usd": pos["entry_raw"] * cfg.contract_size * lots / cfg.leverage,   # margin put in
+            "pnl_usd": net / 1e4 * pos["entry_raw"] * cfg.contract_size * lots,   # net result in USD
             "stop_src": pos.get("stop_src"),          # who set the stop in force at exit: model | code (gate clamp / fixed variant) | safety (trailing)
             "stop_final_bps": sgn * (pos["stop_px"] / pos["entry_raw"] - 1) * 1e4}   # <0 risk left, >0 profit locked
 

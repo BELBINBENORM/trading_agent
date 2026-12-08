@@ -81,9 +81,9 @@ class DemoExecutor:
               f"hedging OK | {self.cfg.symbol} min lot {si.volume_min} step {si.volume_step}")
         self.close_all(reason="startup_orphans")
 
-    def _volume(self):
+    def _volume(self, lots=None):
         si = self.mt5.symbol_info(self.cfg.symbol)
-        v = min(self.cfg.size_lots, self.cfg.size_hard_cap_lots, si.volume_max)
+        v = min(lots or self.cfg.size_lots, self.cfg.size_hard_cap_lots, si.volume_max)
         v = max(si.volume_min, v)
         steps = round(v / si.volume_step)
         return round(steps * si.volume_step, 8)
@@ -125,7 +125,7 @@ class DemoExecutor:
                             f"comment={getattr(last, 'comment', None)} last_error={m.last_error()}")
 
     # ---------- public API (never raises) ----------
-    def open(self, pid, side, stop_bps):
+    def open(self, pid, side, stop_bps, lots=None):
         try:
             self._ensure()
             m = self.mt5
@@ -139,7 +139,7 @@ class DemoExecutor:
             sl = round(price * (1 - sgn * stop_bps / 1e4), si.digits)
             if abs(price - sl) < si.trade_stops_level * si.point:
                 raise ExecutorError("stop too close to price for this symbol's stops level")
-            req = {"action": m.TRADE_ACTION_DEAL, "symbol": self.cfg.symbol, "volume": self._volume(),
+            req = {"action": m.TRADE_ACTION_DEAL, "symbol": self.cfg.symbol, "volume": self._volume(lots),
                    "type": m.ORDER_TYPE_BUY if side == "long" else m.ORDER_TYPE_SELL,
                    "price": price, "sl": sl, "deviation": self.cfg.deviation_points,
                    "magic": self.cfg.magic, "comment": f"ta:{pid}", "type_time": m.ORDER_TIME_GTC}

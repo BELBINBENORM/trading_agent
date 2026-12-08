@@ -23,7 +23,21 @@ def _load_symbol_env():
 
 _load_symbol_env()
 
-PROMPT_VERSION = "p4.3"
+# BTCUSD=active / GOLD=inactive in .env. An inactive symbol is not loaded at all (no feed, no agents, no LLM calls).
+SYMBOL_ALIAS = {"BTCUSD": "BTCUSD#", "GOLD": "GOLD24-7.i#"}
+
+
+def _load_symbol_status():
+    act, inact = [], []
+    for env, sym in SYMBOL_ALIAS.items():
+        v = os.getenv(env, "active" if env == "BTCUSD" else "inactive").strip().lower()
+        (act if v == "active" else inact).append(sym)
+    return tuple(act), tuple(inact)
+
+
+ACTIVE_SYMBOLS, INACTIVE_SYMBOLS = _load_symbol_status()
+
+PROMPT_VERSION = "p4.4"
 
 
 def _load_agents_from_env():
@@ -42,6 +56,10 @@ def _load_agents_from_env():
         o = {"api_key": g("API_KEY"), "base_url": g("BASE_URL"), "account_id": g("ACCOUNT_ID"), "stock": g("STOCK")}
         if g("MIN_GAP_S"):
             o["min_gap_s"] = float(g("MIN_GAP_S"))
+        if g("TIMEOUT_S"):
+            o["timeout_s"] = float(g("TIMEOUT_S"))
+        if g("FALLBACK_PROVIDER") and g("FALLBACK_MODEL"):
+            o["fallback_provider"], o["fallback_model"] = g("FALLBACK_PROVIDER").lower(), g("FALLBACK_MODEL")
         if g("MAX_TOKENS"):
             o["max_tokens"] = int(g("MAX_TOKENS"))
         if g("EXTRA_JSON"):
@@ -49,11 +67,10 @@ def _load_agents_from_env():
         agents.append((name, prov, model))
         opts[name] = {k: v for k, v in o.items() if v not in ("", None)}
     if not agents:
-        agents = [("gpt-oss-120b", "groq", "openai/gpt-oss-120b"), ("qwen3.8-27b", "groq", "qwen/qwen3.8-27b"),
+        agents = [("gpt-oss-120b", "groq", "openai/gpt-oss-120b"),
                   ("glm-4.7-flash", "cloudflare", "@cf/zai-org/glm-4.7-flash"),
                   ("clairic", "clairic", "@cf/cloudflare/clairic"),
-                  ("gemini-decision-1", "gemini", "gemini-decision-1"),
-                  ("gpt-oss-20b", "groq", "openai/gpt-oss-20b")]
+                  ("gemini-decision-1", "gemini", "gemini-decision-1")]   # qwen3.8-27b / gpt-oss-20b / gemma: disabled (unreliable in the logs)
     return tuple(agents), opts
 
 
@@ -64,6 +81,11 @@ _AGENTS, AGENT_OPTS = _load_agents_from_env()
 class Config:
     # --- mode ---
     shadow_only: bool = True               # executor.py does not exist until Phase 4
+    start_stopped: bool = True             # every agent starts STOPPED; trading begins only after Start on the dashboard
+    experiment_id: str = os.getenv("EXPERIMENT_ID", "")
+    frozen_prompt_version: str = os.getenv("FROZEN_PROMPT", "")   # WARN at startup when PROMPT_VERSION differs
+    min_trades_for_verdict: int = 300      # fewer non-overlapping trades = UNDERPOWERED, never PASS
+    backoff_jitter: float = 0.25           # +- fraction on failure backoff (not on Retry-After)
     symbol: str = "BTCUSD#"
 
     # --- LLM provider (provider-agnostic; pin ONE model id, never a router) ---
@@ -79,13 +101,14 @@ class Config:
     # --- symbols traded at the same time in ONE process: (symbol, round-trip cost bps, EMA100 stretch trigger bps)
     # BTC values are the measured ones. The GOLD numbers are PLACEHOLDERS: set gold's real spread and a trigger
     # that fits its (lower) volatility before trusting any result.
-    symbols: tuple = (("BTCUSD#", 2.9, 20.0), ("GOLD24-7.i#", 3.0, 8.0))
+    symbols: tuple = (("BTCUSD#", 3.7, 20.0), ("GOLD24-7.i#", 3.0, 8.0))   # BTC 3.7 bps = realised round-trip cost in the shadow logs
     # USD per 1.0 lot per 1.00 price move (contract size). ASSUMED: BTC 1 lot = 1 BTC, gold 1 lot = 100 oz.
     # Check each symbol's trade_contract_size in MT5 (Market Watch > Specification) and correct it here.
     contract_sizes: tuple = (("BTCUSD#", 1.0), ("GOLD24-7.i#", 100.0))
     leverage: float = 100.0                # ASSUMED account leverage: invested amount (margin) = price x contract size x lots / leverage
     contract_size: float = 1.0             # set per symbol at runtime from contract_sizes
-    default_symbols: tuple = ("BTCUSD#", "GOLD24-7.i#")   # traded when --symbols is not given
+    default_symbols: tuple = ACTIVE_SYMBOLS   # BTCUSD=active in .env; traded when --symbols is not given
+    inactive_symbols: tuple = INACTIVE_SYMBOLS   # GOLD=inactive in .env: never loaded, dashboard shows it faded
     # --- multi-agent: each agent = one model, its own book, journal, daily-loss file, magic number ---
     # (name, provider, model_id). providers: groq | cloudflare (chat), clairic | gemini (forecast models)
     agents: tuple = _AGENTS               # from AGENT1_.. in .env (see .env.example), else the 5 defaults
@@ -100,7 +123,7 @@ class Config:
     # --- costs (plan: 2.9 bps round trip until live-account check) ---
     spread_bps_default: float = 2.44
     slippage_bps: float = 0.5              # ROUND-TRIP total (half per leg); spread 2.44 + 0.5 ~ 2.9 bps
-    round_trip_cost_bps: float = 2.9
+    round_trip_cost_bps: float = 3.7       # realised BTC cost in the shadow logs (spread ~3 + slippage)
 
     # --- filters ---
     max_spread_bps: float = 4.0
@@ -137,7 +160,7 @@ class Config:
     heartbeat_min: int = 30                # safety floor: call when nothing has woken the model for N minutes (0 = off)
     wake_gap_min: int = 0                  # min minutes between calls when the model's own wake condition fires (0 = none; the 10 requests/min cap still applies)
     wake_expire_min: int = 240             # wake conditions the model sets expire after this long
-    wake_max_conditions: int = 5
+    wake_max_conditions: int = 3
     loss_history_n: int = 5                # the model's own last N losing trades (same stock) are sent with every call; 0 = off
     retry_now: int = 2                     # first failure of a streak is repeated at once, up to N times (different prompt, temperature 0.3)
     retry_temperature: float = 0.3         # temperature of every retry
@@ -150,17 +173,21 @@ class Config:
     stop_cooldown_min: int = 15            # default cooling time after a user Stop when the model gives none
 
     # --- risk gate ---
-    min_target_bps: float = 6.0            # target must be at least this far from price (about 2x the cost)
-    min_stop_bps: float = 20.0
-    max_stop_bps: float = 60.0
+    min_target_bps: float = 8.0            # target must be at least this far from price (about 2x the 3.7 bps cost)
+    min_stop_bps: float = float(os.getenv("MIN_STOP_BPS", "40"))   # logs: stops <= 25 bps lost -3.7 bps/trade, 60 bps replay +2.95
+    max_stop_bps: float = float(os.getenv("MAX_STOP_BPS", "60"))
+    vol_stop_mult: float = 0.75            # stop floor = this x 60-minute realised vol (bps); the gate never goes below it (<= max_stop)
     max_open_positions: int = 3
     max_hold_min: int = 120
     min_horizon_min: int = 15
     daily_loss_limit_bps: float = 150.0     # sum of stops must stay under this
     cooldown_after_losses: int = 3
     cooldown_minutes: int = 60
-    size_lots: float = 0.01
+    size_lots: float = 0.01                # fallback only; real size = risk_per_trade_usd (see risk.lots_for)
     size_hard_cap_lots: float = 0.05
+    risk_per_trade_usd: float = float(os.getenv("RISK_PER_TRADE_USD", "3.0"))   # USD lost if the stop is hit
+    volume_min: float = 0.01
+    volume_step: float = 0.01
     hedge_enabled: bool = False             # allow long+short open together (run_shadow.py --hedge)
 
     # --- re-entry guard: after N losing CODE stop-outs in one direction within the window, a new trade in that

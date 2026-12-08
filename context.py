@@ -121,7 +121,10 @@ def build_context(df: pd.DataFrame, i: int, open_positions=None, cfg=CFG) -> dic
     levels_bps = {k: round((px / v - 1) * 1e4, 1) for k, v in lv.items()}
     open_positions = open_positions or []
     c1, c5, guide = candle_block(w, px)
+    r60 = np.log(w["close"]).diff().iloc[-60:].std()
+    vol60 = float(r60 * np.sqrt(60) * 1e4) if r60 == r60 else 0.0       # sd of a 60-minute move, in bps
     return {
+        "realized_vol_60m_bps": round(vol60, 1),
         "time_utc": ts.isoformat(),
         "session": session_label(ts),
         "price": px,

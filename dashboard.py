@@ -171,6 +171,8 @@ class Dashboard:
             self._cache = {k: v for k, v in self._cache.items() if k[0] != path}
             rows = {}
             for r in read_rows(path):
+                if r.get("is_stub"):
+                    continue                # stub / synthetic rows never count
                 rows.setdefault(str(r.get("section_id", "")), []).append(r)
             self._cache[key] = rows
         return self._cache[key]
@@ -232,6 +234,7 @@ class Hub:
 
     def __init__(self, started=None):
         self.views, self.base_id, self.runners, self.log_dir = {}, "", {}, "logs"
+        self.inactive = []                  # symbols switched off in .env: no view, no rows, controls shown faded
         self._rep = {}
         self.started = started or time.time()
 
@@ -242,6 +245,8 @@ class Hub:
             self.runners[symbol] = runner
 
     def control(self, symbol, action):
+        if symbol in self.inactive:
+            return {"ok": False, "error": f"{symbol} is inactive (set BTCUSD / GOLD in .env)"}
         r = self.runners.get(symbol)
         if r is None or action not in ("start", "stop"):
             return {"ok": False, "error": "unknown symbol or action"}
@@ -266,7 +271,9 @@ class Hub:
         out = dict(now=time.time(), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
                    trades=[], trades_hist=[], bars={}, prices={}, last_bar={}, days={}, started=self.started,
                    prev_seconds=self._prev_seconds(), variant_cols=[list(x) for x in VARIANTS],
-                   controls={s: r.status() for s, r in self.runners.items()})
+                   controls={s: r.status() for s, r in self.runners.items()}, inactive=list(self.inactive))
+        out["controls"].update({s: {"state": "inactive", "agents": {}, "open": 0, "cool_until": None, "pending": False}
+                                for s in self.inactive})
         for sym, v in views.items():
             df = v.df
             if df is None or not len(df):
