@@ -180,13 +180,38 @@ class OpenAICompatClient(LLMClient):
         self.max_tokens = int(o.get("max_tokens") or self_default)
         self.timeout = float(o.get("timeout_s") or cfg.llm_timeout_s)
         self._last = 0.0
+        # backup keys (another account, other rate limit): .env  <SYMBOL>_BACKUP_KEY_SYMBOLS=GOLD24-7.i#  (comma list). Used ONLY when the
+        # provider says the DAILY limit is used up; the primary key is tried again after an hour. Never for per-minute limits.
+        self.keys, self._slot, self._back_at = [self.key], 0, 0.0
+        if self.key and not o.get("api_key"):
+            for sym in [x.strip() for x in os.getenv(f"{cfg.symbol}_BACKUP_KEY_SYMBOLS", "").split(",") if x.strip()]:
+                k = os.getenv(f"{sym}_{self.KEYS[cfg.provider]}", "")
+                if k and k not in self.keys:
+                    self.keys.append(k)
+
+    @staticmethod
+    def _daily_limit(res) -> bool:
+        b = (getattr(res, "http_body", "") or "").lower()
+        return res.error == "http_429" and ("per day" in b or "tpd" in b or "rpd" in b)
+
+    def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
+        if self._slot and time.time() >= self._back_at:                 # an hour passed: back to the primary key
+            self._slot, self.key = 0, self.keys[0]
+        res = self._complete_once(system, user, temperature)
+        if self._daily_limit(res) and self._slot + 1 < len(self.keys):
+            self._slot += 1
+            self.key, self._back_at = self.keys[self._slot], time.time() + 3600
+            print(f"[{self.cfg.model_id}] daily limit used up: switching to backup API key #{self._slot}", flush=True)
+            res = self._complete_once(system, user, temperature)
+        res.key_slot = self._slot
+        return res
 
     def _post(self, payload):
         self.limiter.acquire()               # every HTTP request (retries and the 400 fallbacks too) counts toward the 10/min cap
         return requests.post(self.url, headers={"Authorization": f"Bearer {self.key}"},
                              json=payload, timeout=self.timeout)
 
-    def complete(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
+    def _complete_once(self, system: str, user: str, temperature: float = 0.0) -> LLMResult:
         """ONE attempt. Retries (different prompt, backoff, Retry-After) are decided by the runner, never here."""
         mid = self.cfg.model_id
         if not self.key:

@@ -37,7 +37,7 @@ def _load_symbol_status():
 
 ACTIVE_SYMBOLS, INACTIVE_SYMBOLS = _load_symbol_status()
 
-PROMPT_VERSION = "p4.6"
+PROMPT_VERSION = "p4.7"
 
 
 def _load_agents_from_env():
@@ -174,6 +174,7 @@ class Config:
     stop_cooldown_min: int = 15            # default cooling time after a user Stop when the model gives none
 
     # --- risk gate ---
+    min_reward_risk: float = 0.4           # target distance must be at least this x the stop distance (50 bps stop -> target >= 20 bps); 0 = off
     min_target_bps: float = 8.0            # target must be at least this far from price (about 2x the 3.7 bps cost)
     min_stop_bps: float = float(os.getenv("MIN_STOP_BPS", "40"))   # logs: stops <= 25 bps lost -3.7 bps/trade, 60 bps replay +2.95
     max_stop_bps: float = float(os.getenv("MAX_STOP_BPS", "60"))

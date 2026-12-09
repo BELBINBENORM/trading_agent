@@ -148,6 +148,8 @@ def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState,
     if gain_bps < cfg.min_target_bps:
         return False, "target_too_small", decision, None
     sb = stop_bps_from(decision, px, cfg, ctx)
+    if gain_bps < cfg.min_reward_risk * sb:
+        return False, "reward_risk_too_low", decision, None
     open_risk = sum(open_risk_bps(p) for p in open_positions)
     budget = cfg.daily_loss_limit_bps + state.s["realised_bps"]
     if open_risk + sb > budget:
