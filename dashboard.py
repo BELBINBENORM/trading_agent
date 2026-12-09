@@ -19,6 +19,7 @@ import pandas as pd
 import store
 from baselines import BASELINES
 
+from config import PROMPT_VERSION
 from report import _verdict, day_block_bootstrap, non_overlapping
 
 # Variants view: key in the baseline-trades file / variant books -> column label ("none" = the agent's real trades)
@@ -195,8 +196,25 @@ class Dashboard:
             by = {}
             for row in base.get(sid, []):
                 by.setdefault(row.get("strategy", "?"), []).append(_fix(row))
-            runs.append(dict(run=sid, trades=[_fix(t) for t in trades[sid]], decisions=dec, base=by))
+            runs.append(dict(run=sid, trades=[_fix(t) for t in trades[sid]], decisions=dec, base=by,
+                             version=self._run_version(dec, trades[sid], base.get(sid, []))))
         return runs
+
+    @staticmethod
+    def _run_version(dec, *other):
+        """prompt version of a run: the decisions log carries it (decisions rows have prompt_version); trade / baseline
+        rows are only a fallback. Empty string = unknown (a run from before the version was logged)."""
+        for rows in (dec,) + other:
+            for r in rows:
+                v = r.get("prompt_version")
+                if v:
+                    return str(v)
+        return ""
+
+    @staticmethod
+    def same_version(runs, version):
+        """only the past runs written with this prompt version (unknown-version runs are NOT assumed to match)"""
+        return [p for p in runs if p.get("version") == version]
 
     @staticmethod
     def _summ(rows):
@@ -237,6 +255,7 @@ class Hub:
         self.views, self.base_id, self.runners, self.log_dir = {}, "", {}, "logs"
         self.inactive = []                  # symbols switched off in .env: no view, no rows, controls shown faded
         self._rep = {}
+        self.prompt_version = PROMPT_VERSION
         self.started = started or time.time()
 
     def add(self, symbol, agents, cfg, base_id, runner=None):
@@ -271,7 +290,7 @@ class Hub:
         views = {symbol: self.views[symbol]} if symbol in self.views else self.views      # global Stock dropdown
         out = dict(now=time.time(), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
                    trades=[], trades_hist=[], bars={}, prices={}, last_bar={}, days={}, started=self.started,
-                   prev_seconds=self._prev_seconds(), variant_cols=[list(x) for x in VARIANTS],
+                   prev_seconds=self._prev_seconds(), prompt_version=self.prompt_version, variant_cols=[list(x) for x in VARIANTS],
                    controls={s: r.status() for s, r in self.runners.items()}, inactive=list(self.inactive))
         out["controls"].update({s: {"state": "inactive", "agents": {}, "open": 0, "cool_until": None, "pending": False}
                                 for s in self.inactive})
@@ -325,11 +344,27 @@ class Hub:
                         d.setdefault(k, [])
                         d[k] = list(lst) + d[k]
                 all_base[s] = d
+            pastv = {s: Dashboard.same_version(past[s], self.prompt_version) for s in past}     # current prompt version only
+            ver_tr = {s: [t for p in pastv[s] for t in p["trades"]] + cur_tr[s] for s in cur_tr}
+            ver_base = {}
+            for s in cur_tr:
+                d = {k: list(v_) for k, v_ in cur_base[s].items()}
+                for p in pastv[s]:
+                    for k, lst in p["base"].items():
+                        if k not in BASELINES:
+                            continue
+                        d.setdefault(k, [])
+                        d[k] = list(lst) + d[k]
+                ver_base[s] = d
+            ver_dec = [d for s in pastv for p in pastv[s] for d in p["decisions"]] + cur_dec
             all_dec = [d for s in past for p in past[s] for d in p["decisions"]] + cur_dec
             k1 = (name, "cur", tuple(cur_tr), tuple(len(x) for x in cur_tr.values()), len(cur_dec),
                   tuple(sum(len(b) for b in d.values()) for d in cur_base.values()))
             k2 = (name, "all", tuple(all_tr), tuple(len(x) for x in all_tr.values()), len(all_dec),
                   tuple(sum(len(b) for b in d.values()) for d in all_base.values()))
+            k3 = (name, "ver", self.prompt_version, tuple(ver_tr), tuple(len(x) for x in ver_tr.values()), len(ver_dec),
+                  tuple(sum(len(b) for b in d.values()) for d in ver_base.values()))
+            rep_ver = self._cached((k3[:2], k3), lambda: _combined_report(ver_tr, ver_base, ver_dec))
             rep = self._cached((k1[:2], k1), lambda: _combined_report(cur_tr, cur_base, cur_dec))
             rep_all = self._cached((k2[:2], k2), lambda: _combined_report(all_tr, all_base, all_dec))
             for s in past:
@@ -343,7 +378,7 @@ class Hub:
                                                        usd=t.get("pnl_usd") if t.get("pnl_usd") is not None else _usd(t["net_bps"], t.get("entry_raw"), v_cfg[s]),
                                                        lots=t.get("lots", v_cfg[s].size_lots),
                                                        inv=t.get("invested_usd", _inv(t.get("entry_raw"), v_cfg[s])), status="closed", run=p["run"]))
-            rep_by, all_by = {}, {}
+            rep_by, all_by, ver_by = {}, {}, {}
             for s, v, r in runners:                      # the same scores per stock (used when the Stock column is shown)
                 d_cur = list(r.decisions)
                 d_all = [x for p in past[s] for x in p["decisions"]] + d_cur
@@ -352,12 +387,17 @@ class Hub:
                                   lambda s=s, d_cur=d_cur: _combined_report({s: cur_tr[s]}, {s: cur_base[s]}, d_cur))
                 a2 = self._cached(((name, s, "all"), (len(all_tr[s]), len(d_all), nb(all_base[s]))),
                                   lambda s=s, d_all=d_all: _combined_report({s: all_tr[s]}, {s: all_base[s]}, d_all))
+                d_ver = [x for p in pastv[s] for x in p["decisions"]] + d_cur
+                a3 = self._cached(((name, s, "ver"), (self.prompt_version, len(ver_tr[s]), len(d_ver), nb(ver_base[s]))),
+                                  lambda s=s, d_ver=d_ver: _combined_report({s: ver_tr[s]}, {s: ver_base[s]}, d_ver))
                 pick = lambda z: dict(agent=z["agent"], baselines=z["baselines"], verdict=z["verdict"], wait_rate=z["wait_rate"],
                                       json_validity=z["json_validity"], decisions=z["decisions"])
                 rep_by[s] = dict(pick(a1), total=sum(t["net_bps"] for t in cur_tr[s]))
                 all_by[s] = dict(pick(a2), total=sum(t["net_bps"] for t in all_tr[s]), runs=len(past[s]) + 1)
+                ver_by[s] = dict(pick(a3), total=sum(t["net_bps"] for t in ver_tr[s]), runs=len(pastv[s]) + 1)
             tot_cur = sum(t["net_bps"] for x in cur_tr.values() for t in x)
             tot_all = sum(t["net_bps"] for x in all_tr.values() for t in x)
+            tot_ver = sum(t["net_bps"] for x in ver_tr.values() for t in x)
             parts = [v.calls(name, r.section_id, r.cfg.model_id, out["days"].get(s, "")) for s, v, r in runners]
             calls = {k: _merge_calls([p_[k] for p_ in parts]) for k in ("cur", "all", "today")}
             variants = {}
@@ -385,12 +425,15 @@ class Hub:
                 overall=dict(agent=rep_all["agent"], baselines=rep_all["baselines"], verdict=rep_all["verdict"],
                              wait_rate=rep_all["wait_rate"], json_validity=rep_all["json_validity"],
                              decisions=rep_all["decisions"], runs=max(len(p) for p in past.values()) + 1, total=tot_all),
+                version=dict(agent=rep_ver["agent"], baselines=rep_ver["baselines"], verdict=rep_ver["verdict"],
+                             wait_rate=rep_ver["wait_rate"], json_validity=rep_ver["json_validity"],
+                             decisions=rep_ver["decisions"], runs=max(len(p) for p in pastv.values()) + 1, total=tot_ver),
                 current=dict(n=sum(len(x) for x in cur_tr.values()), total=tot_cur),
                 pnl_current=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for x in cur_tr.values() for t in x], key=lambda z: z[0]),
                 pnl_history=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for s in past for p in past[s] for t in p["trades"]],
                                    key=lambda z: z[0]),
                 calls=calls, calls_by={runners[k][0]: parts[k] for k in range(len(runners))},
-                report_by=rep_by, overall_by=all_by, quiet=quiet, variants=variants))
+                report_by=rep_by, overall_by=all_by, version_by=ver_by, quiet=quiet, variants=variants))
         out["trades_hist"] = sorted(out["trades_hist"], key=lambda z: -z["exit_ts"])[:1000]
         return out
 

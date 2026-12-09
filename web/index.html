@@ -49,7 +49,7 @@ Stock <select id="csym"></select> Model <select id="who"></select></p>
 
 <div class="card"><h2>Score per model</h2>
 <p class="sub">Non-overlapping trades, net of cost, 95% day-block interval. A model is only interesting if it beats ALL baselines AND its interval stays above 0. Small samples prove nothing (SE ≈ 4 bps at 150 trades).
-Range <select id="scoremode"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option></select></p>
+Range <select id="scoremode"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option><option value="ver" id="scorever">Current prompt version only</option></select></p>
 <div class="scroll"><table id="score"></table></div></div>
 
 <div class="card"><h2>Variants: net bps per model and stock</h2>
@@ -150,13 +150,14 @@ function tables(){
     ["Closed trades",A.reduce((s,a)=>s+a.current.n,0),"current run"],
     ["Total net (all models)",f1(tot)+" bps","current run"],["Best model",best&&best.current.n?best.name:"–",best&&best.current.n?f1(best.current.total)+" bps":""]]
     .map(([k,v,s])=>`<div class="tile"><span>${k}</span><b style="${String(v).length>12?"font-size:15px":""}">${v}</b><span>${s}</span></div>`).join("");
-  const scoreTable=(get,extra)=>{const H=["Model","Stock",...(extra?["Runs"]:[]),"Trades","Non-overlap","Mean net bps","95% interval","t-stat","Win rate","Total bps","Worst day","Max DD","EMA/RSI base","Random base","Wait rate","JSON ok","Verdict"];
-    const byStock=colOn("score",H,"Stock"),src=a=>extra?a.overall_by:a.report_by;
+  const scoreTable=(get,extra,by)=>{const H=["Model","Stock",...(extra?["Runs"]:[]),"Trades","Non-overlap","Mean net bps","95% interval","t-stat","Win rate","Total bps","Worst day","Max DD","EMA/RSI base","Random base","Wait rate","JSON ok","Verdict"];
+    const byStock=colOn("score",H,"Stock"),src=a=>by?a[by]:(extra?a.overall_by:a.report_by);
     const rows=byStock?A.flatMap(a=>Object.keys(src(a)||{}).map(s=>({a,stock:s,r:src(a)[s]}))):A.map(a=>({a,stock:"all stocks",r:get(a)}));
     return"<tr>"+H.map(x=>x==="Verdict"?"<th class='l'>Verdict</th>":"<th>"+x+"</th>").join("")+"</tr>"+rows.map(({a,stock,r})=>{const g=r.agent,b=r.baselines,tot=(extra||byStock)?r.total:a.current.total;
       return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(stock)}</td>${extra?`<td>${r.runs}</td>`:""}<td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("")};
-  const all=$("scoremode").value==="all";
-  $("score").innerHTML=all?scoreTable(a=>a.overall,true):scoreTable(a=>a.report,false);
+  const sm=$("scoremode").value;
+  $("scorever").textContent="Current prompt version only ("+(S.prompt_version||"?")+")";
+  $("score").innerHTML=sm==="all"?scoreTable(a=>a.overall,true,"overall_by"):sm==="ver"?scoreTable(a=>a.version,true,"version_by"):scoreTable(a=>a.report,false,"report_by");
   $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th class='l'>Condition by</th><th class='l'>Condition</th><th class='l'>Now</th><th class='l'>Needs</th><th class='l'>Status</th><th>Calls this hour</th><th>Calls today</th><th>Open trades</th><th class='l'>Agent health</th></tr>"+
     A.flatMap(a=>(a.quiet||[]).flatMap(q=>{const cs=q.agent_mode&&q.agent_mode!=="running"?[{src:"user",name:"user "+q.agent_mode,now:q.agent_mode==="cooling"&&q.cool_until?"cooling until "+hm(q.cool_until)+" UTC":"–",need:"press Start",state:q.agent_mode}]:q.conditions&&q.conditions.length?q.conditions:[{src:"code",name:q.mode==="legacy"?"legacy triggers (stretch / volatility / levels / session)":"waiting for data",now:"–",need:"–",state:"–"}];
       return cs.map((c,k)=>{const first=k===0,st=c.state||"";const hot=/^(TRIGGER|met)/.test(st);
