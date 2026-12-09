@@ -142,7 +142,7 @@ def test_gap_through_stop_fills_at_open():
     assert t["exit_raw"] == 98
 
 
-# ---- trailing stop
+# ---- fixed stop (there is no trailing stop)
 def run_bars(p, bars):
     for k, b in enumerate(bars):
         t = sc.advance(p, TS + pd.Timedelta(minutes=k), b)
@@ -150,43 +150,23 @@ def run_bars(p, bars):
             return t
     return None
 
-def test_trail_locks_profit_and_exits_as_trail():
-    p = sc.new_position("P1", "long", 100.0, 40, 60, "t", "s", TS, trail_lock=0.5)
-    t = run_bars(p, [bar(100, 100.05, 99.99, 100.0),          # entry bar, peak 5 bps: below the 8 bps start
-                     bar(100.05, 100.2, 100.04, 100.15),      # peak 20 bps -> stop = entry + 0.5*20 = +10 bps (100.1)
-                     bar(100.12, 100.13, 100.09, 100.1)])     # low touches 100.1
-    assert t["exit_reason"] == "trail" and t["mfe_bps"] == pytest.approx(20, abs=0.1) and t["net_bps"] > 0
-    assert t["mae_bps"] <= 0 and t["peak_ts"] == TS + pd.Timedelta(minutes=1)
-
-def test_trail_short_and_only_tightens():
-    p = sc.new_position("P1", "short", 100.0, 40, 60, "t", "s", TS, trail_lock=0.5)
-    run_bars(p, [bar(100, 100.01, 99.8, 99.85)])              # peak 20 bps (low 99.8) -> stop 99.9
-    assert p["stop_by"] == "trail" and p["stop_px"] == pytest.approx(99.9)
-    run_bars(p, [bar(99.85, 99.88, 99.86, 99.87)])   # smaller peak: the stop must not loosen
-    assert p["stop_px"] == pytest.approx(99.9)
-
-@pytest.mark.parametrize("lock,peak_px", [(0.65, 100.06), (0.30, 100.08)])   # peak 6 < 8 start; 0.3*8 = 2.4 <= 2.9 cost
-def test_trail_not_armed(lock, peak_px):
-    p = sc.new_position("P1", "long", 100.0, 40, 60, "t", "s", TS, trail_lock=lock)
-    run_bars(p, [bar(100, peak_px, 99.99, 100.0)])
-    assert p["stop_by"] == "stop" and p["stop_px"] == pytest.approx(99.6)
-
-def test_no_trail_by_default_and_stop_reason():
+def test_fixed_stop_reason_and_no_trailing():
     p = sc.new_position("P1", "long", 100.0, 40, 60, "t", "s", TS)
     t = run_bars(p, [bar(100, 100.5, 100, 100.4), bar(100.4, 100.4, 99.0, 99.2)])
     assert t["exit_reason"] == "stop" and t["mfe_bps"] > 40
+    assert p["stop_by"] == "stop" and p["stop_px"] == pytest.approx(99.6)     # stop never moved although price ran +40 bps
 
 # ---- closed_<id> call after a code exit
 def test_closed_call_notes_budget_and_clears_wake():
     from triggers import TriggerEngine
     e = TriggerEngine(CFG)
     e.wake = [{"type": "near_stop", "trade": "P1", "value": 3.0}, {"type": "price_above", "value": 1.0}]
-    t = {"id": "P1", "side": "long", "exit_reason": "trail", "exit_raw": 100.0, "net_bps": 4.0, "gross_bps": 6.9, "exit_ts": TS}
+    t = {"id": "P1", "side": "long", "exit_reason": "stop", "exit_raw": 100.0, "net_bps": -44.0, "gross_bps": 6.9, "exit_ts": TS}
     ctx = {}
     names = e.closed_call(TS + pd.Timedelta(minutes=2), ctx, [t], 100.1, [])
     assert names == ["closed_P1"] and [w["type"] for w in e.wake] == ["price_above"]
     assert e.fired_today[TS.date()] == 1
-    assert "re-enter the same direction, reverse, or wait" in ctx["call_notes"][0] and "trailing stop" in ctx["call_notes"][0]
+    assert "re-enter the same direction, reverse, or wait" in ctx["call_notes"][0] and "stop-loss was hit" in ctx["call_notes"][0]
     assert e.closed_call(TS, {}, [t], 100.1, ["heartbeat"]) == ["closed_P1", "heartbeat"] and e.fired_today[TS.date()] == 1
 
 # ---- agent health / backoff
@@ -291,7 +271,7 @@ def test_shadow_only_enforced():
 
 def test_stub_pipeline_runs(tmp_path):
     from run_shadow import ShadowRunner
-    cfg = replace(CFG, start_stopped=False, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"), log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
+    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"), log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
     r = ShadowRunner(cfg, "t")
     df = mt5_feed.synthetic(days=3, seed=5)
     for i in range(1500, len(df)): r.step(df, i)
@@ -330,25 +310,6 @@ def test_clients_have_no_default_gap_and_share_the_cap(monkeypatch):
     assert CFG.max_requests_per_min == 10 and CFG.heartbeat_min == 30 and CFG.wake_gap_min == 0
 
 
-# ---- trail_<id> call: code moved a trailing stop -> model is told and asked about the next trade
-def test_trail_call_notes_budget_and_keeps_wake():
-    from triggers import TriggerEngine
-    e = TriggerEngine(CFG)
-    e.wake = [{"type": "price_above", "value": 1.0}]
-    m = {"id": "P1", "side": "long", "old_stop": 99.6, "new_stop": 100.2, "entry": 100.0, "pnl_bps": 30.0, "peak_bps": 40.0, "locked_bps": 20.0}
-    ctx = {}
-    names = e.trail_call(TS, ctx, [m], [], slots=(1, 3))
-    assert names == ["trail_P1"] and e.fired_today[TS.date()] == 1 and len(e.wake) == 1
-    assert "moved the trailing stop" in ctx["call_notes"][0] and "99.60 -> 100.20" in ctx["call_notes"][0]
-    assert "do not have to wait" in ctx["call_notes"][1] and "1 of 3" in ctx["call_notes"][1]
-    # rides along with another call without a second budget unit; ignores gap and hourly cap
-    e.fired_hour[TS.floor("h")] = 99
-    assert e.trail_call(TS, {}, [m], ["heartbeat"]) == ["trail_P1", "heartbeat"] and e.fired_today[TS.date()] == 1
-    # reserve exhausted and nothing else calling: no call
-    e.fired_today[TS.date()] = CFG.max_triggers_per_day + CFG.review_reserve_calls
-    assert e.trail_call(TS, {}, [m], []) == []
-
-
 def test_open_risk_ignores_locked_profit_so_trades_can_overlap(tmp_path):
     from risk import open_risk_bps
     locked = {"side": "long", "entry_raw": 100.0, "stop_px": 100.2, "stop_bps": 60.0, "unrealised_bps": 30.0}
@@ -363,20 +324,62 @@ def test_open_risk_ignores_locked_profit_so_trades_can_overlap(tmp_path):
     assert ok, why
 
 
-def test_runner_calls_model_on_trailing_stop_move_and_allows_overlap(tmp_path):
-    """stub model; long trade runs up, code trails the stop -> a trail_<id> call is logged with the note"""
+def test_runner_has_no_trailing_and_no_trail_calls(tmp_path):
+    """stub model over 3 synthetic days: no trade ever exits by 'trail', no call is named trail_*, stops only move by model update"""
     import store
     from run_shadow import ShadowRunner
-    cfg = replace(CFG, start_stopped=False, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
+    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
                   log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
     r = ShadowRunner(cfg, "tc")
     df = mt5_feed.synthetic(days=3, seed=5)
     for i in range(1500, len(df)):
         r.step(df, i)
     rows = store.read_rows(r.journal.decisions_path)
-    trail_calls = [d for d in rows if any(n.startswith("trail_") for n in d["triggers"])]
-    assert trail_calls, "a code-moved trailing stop must produce a trail_<id> call"
-    # one call per bar at most, and trail calls never feed the baselines (no baseline trade has a trail_ setup)
-    ts = [d["ts"] for d in trail_calls]
-    assert len(ts) == len(set(ts))
-    assert not [t for b in r.base_books.values() for t in b.trades if str(t.get("setup", "")).startswith("trail_")]
+    assert not [d for d in rows if any(n.startswith("trail_") for n in d["triggers"])]
+    assert r.agent_book.trades and all(t["exit_reason"] != "trail" for t in r.agent_book.trades)
+
+
+def _runner_with_trades(tmp_path, trades):
+    import store
+    from run_shadow import ShadowRunner
+    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
+                  log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
+    r = ShadowRunner(cfg, "lh")
+    for t in trades:
+        store.append(r.journal.trades_path, "s1", cfg.symbol, "single", t)
+    return r
+
+
+def _tr(i, side, reason, net, hour=10):
+    return {"id": f"P{i}", "side": side, "exit_reason": reason, "net_bps": net, "entry_raw": 100.0 + i, "exit_raw": 99.0,
+            "target_px": 101.0, "thesis": f"t{i}", "entry_ts": f"2026-12-08 {hour:02d}:{i:02d}:00", "exit_ts": f"2026-12-08 {hour:02d}:{i + 20:02d}:00"}
+
+
+def test_loss_history_is_distinct_deduped_and_skips_scratch(tmp_path):
+    # five identical long stop-outs, one duplicate row, one scratch (-5) and one different loss (short agent_close)
+    rows = [_tr(i, "long", "stop", -44.0) for i in range(5)] + [_tr(4, "long", "stop", -44.0)]
+    rows += [_tr(6, "long", "stop", -5.0), _tr(7, "short", "agent_close", -25.0)]
+    r = _runner_with_trades(tmp_path, rows)
+    out = r._losses()
+    kinds = [(x["side"], x["ended_by"]) for x in out]
+    assert len(kinds) == len(set(kinds)) == 2                  # two kinds, not five copies
+    longs = [x for x in out if x["side"] == "long"][0]
+    assert longs["repeats_in_window"] == 4 and longs["opened"].endswith(":04")    # duplicate row not counted; newest listed
+    assert all(x["result_bps"] <= -10 for x in out)            # the -5 scratch never appears
+    form = r._form()
+    assert form["last_trades"] == 7 and form["wins"] == 0 and "long" in form["by_side"] and "short" in form["by_side"]
+
+
+def test_loss_history_drops_old_rows_and_form_includes_wins(tmp_path):
+    old = dict(_tr(1, "long", "stop", -50.0), entry_ts="2026-12-01 10:00:00", exit_ts="2026-12-01 10:30:00")
+    r = _runner_with_trades(tmp_path, [old, _tr(2, "short", "target", 12.0), _tr(3, "long", "stop", -40.0)])
+    assert [x["result_bps"] for x in r._losses()] == [-40.0]   # the week-old loss is ignored
+    f = r._form()
+    assert f["wins"] == 1 and f["losses"] == 1 and f["last_trades"] == 2
+
+
+def test_price_levels_in_limits(tmp_path):
+    r = _runner_with_trades(tmp_path, [])
+    lv = r._levels(50000.0, {"realized_vol_60m_bps": 30.0})
+    assert "min_target_usd" not in lv and "long_target_at_least" not in lv and lv["stop_min_usd"] == pytest.approx(200.0) and lv["stop_max_usd"] == pytest.approx(300.0)
+    assert lv["short_stop_between"] == [50200.0, 50300.0]

@@ -22,8 +22,9 @@ from baselines import BASELINES
 from report import _verdict, day_block_bootstrap, non_overlapping
 
 # Variants view: key in the baseline-trades file / variant books -> column label ("none" = the agent's real trades)
-VARIANTS = (("none", "No trailing"), ("trail45", "trail45"), ("trail55", "trail55"), ("trail65", "trail65"),
-            ("agent_stop40", "stop40"), ("agent_stop60", "stop60"))
+VARIANTS = (("none", "Agent stop"), ("agent_stop40", "stop40"), ("agent_stop60", "stop60"),
+            ("trlate20", "trail late20"), ("trlate30", "trail late30"), ("trbe15", "breakeven 15"),
+            ("trhalftgt", "trail half-target"), ("trstopscaled", "trail stop-scaled"))
 
 
 def _usd(net_bps, entry, cfg, lots=None):
@@ -319,7 +320,7 @@ class Hub:
                 d = {k: list(v_) for k, v_ in cur_base[s].items()}
                 for p in past[s]:
                     for k, lst in p["base"].items():
-                        if k not in BASELINES:            # agent_stopNN / trailNN are variants, not baselines (see Variants view)
+                        if k not in BASELINES:            # agent_stopNN are variants, not baselines (see Variants view)
                             continue
                         d.setdefault(k, [])
                         d[k] = list(lst) + d[k]
@@ -415,7 +416,10 @@ class Hub:
                 self.send_header("Content-Type", kind)
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    pass                                   # the browser tab closed / refreshed mid-response: nothing to report
 
             def do_POST(self):
                 try:

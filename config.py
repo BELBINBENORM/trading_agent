@@ -37,7 +37,7 @@ def _load_symbol_status():
 
 ACTIVE_SYMBOLS, INACTIVE_SYMBOLS = _load_symbol_status()
 
-PROMPT_VERSION = "p4.4"
+PROMPT_VERSION = "p4.6"
 
 
 def _load_agents_from_env():
@@ -149,23 +149,24 @@ class Config:
     move_min_bps: float = 6.0              # ... and |move| >= this (about 2x the round-trip cost)
     move_rearm_frac: float = 0.6           # after firing, wait until |move| falls below 0.6 x threshold
     max_calls_per_hour: int = 8            # entry-call cap per hour so the daily budget is not spent early
-    # trailing-stop call: when CODE moves a trailing stop up (long) / down (short) the model is called at once (trigger trail_<id>),
-    # told what moved, and asked about that trade AND about a new overlapping trade (no waiting for the old one to close)
-    trail_call_enabled: bool = True
-    trail_call_min_step_bps: float = 0.0   # only call when the stop moved at least this many bps since the model last heard (0 = every move)
     review_adverse_frac: float = 0.5       # re-ask the model when the trade is this share of the way to its stop
     review_max_per_position: int = 3       # at most N re-asks per open trade
     review_gap_min: int = 5                # min minutes between re-asks of the same trade
-    review_reserve_calls: int = 60         # extra daily calls that only reviews / closed_ / trail_ calls of open trades may use
+    review_reserve_calls: int = 60         # extra daily calls that only reviews / closed_ calls of open trades may use
     heartbeat_min: int = 30                # safety floor: call when nothing has woken the model for N minutes (0 = off)
     wake_gap_min: int = 0                  # min minutes between calls when the model's own wake condition fires (0 = none; the 10 requests/min cap still applies)
     wake_expire_min: int = 240             # wake conditions the model sets expire after this long
     wake_max_conditions: int = 3
-    loss_history_n: int = 5                # the model's own last N losing trades (same stock) are sent with every call; 0 = off
+    loss_history_n: int = 5                # up to N DISTINCT kinds of the model's own recent big losses are sent with every call; 0 = off
+    loss_history_min_loss_bps: float = 10.0   # only trades that lost at least this much count (scratch exits of a few bps are noise)
+    loss_history_max_per_pattern: int = 1     # a pattern = side + how it ended; repeats are counted, not listed again
+    loss_history_max_age_h: float = 48.0      # ignore losses older than this (vs the newest trade): old market, old prompt
+    form_window_n: int = 20                   # TRACK_RECORD summary covers the model's last N closed trades (wins AND losses)
+    llm_max_seconds_per_step: float = 45.0   # stop immediate retries once one agent's call has used this long (a slow model must not delay the others)
     retry_now: int = 2                     # first failure of a streak is repeated at once, up to N times (different prompt, temperature 0.3)
     retry_temperature: float = 0.3         # temperature of every retry
     # failure backoff per agent: a failed CALL (after its immediate retries) waits 1, 2, 5, 10, 30 min; 429 waits Retry-After
-    backoff_min: tuple = (1, 2, 5, 10, 30)
+    backoff_min: tuple = (1, 2, 5, 15, 30, 60)
     degraded_after: int = 5                # failed calls in a row -> DEGRADED: no calls except one probe every probe_min
     probe_min: int = 30                    # probe interval when DEGRADED, and pause interval after 401 / 402 / 403 (key or credit problem)
     max_retry_after_s: float = 3600.0      # upper limit for a Retry-After wait
@@ -198,11 +199,19 @@ class Config:
     reentry_thesis_min_chars: int = 30
     reentry_thesis_words: tuple = ("chang", "now ", "since", "new ", "broke", "reclaim", "after", "because", "instead")
 
-    # --- trailing stop (bar-based, closed bars). Peak profit = best bar high (long) / low (short) vs entry.
-    # Once peak >= trail_start_peak_bps: stop = entry +/- lock * peak. Only tightens. Locked profit must exceed the round-trip cost.
-    trail_start_peak_bps: float = 8.0
-    trail_variants: tuple = (0.45, 0.55, 0.65)   # shadow books trail45 / trail55 / trail65 (same entry, stop, target as the agent)
-    trail_live_lock: Optional[float] = 0.55      # e.g. 0.55: the REAL book (and the MT5 order) trails with this lock; None = no trailing
+    # --- shadow-only trailing variants (NEVER used by the real book, which keeps the agent's fixed stop). Each replays the SAME
+    # agent trades with the agent's own stop plus one trailing rule. PRE-REGISTERED: do not add, remove or retune after results are seen.
+    # (key, mode, start, lock)   peak = best bar high/low vs entry in bps; a locked stop only tightens and acts from the next bar
+    #   peak         : once peak >= start bps, stop = entry +/- lock x peak
+    #   breakeven    : once peak >= start bps, stop = entry +/- (round-trip cost + trail_be_margin_bps), no further trailing
+    #   half_target  : once peak >= start x (entry->target distance), stop = entry +/- lock x peak
+    #   stop_scaled  : once peak >= start x (the trade's stop distance), stop = entry +/- lock x peak   (volatility-scaled: the stop already is)
+    trail_variants: tuple = (("trlate20", "peak", 20.0, 0.50),
+                             ("trlate30", "peak", 30.0, 0.60),
+                             ("trbe15", "breakeven", 15.0, 0.0),
+                             ("trhalftgt", "half_target", 0.5, 0.50),
+                             ("trstopscaled", "stop_scaled", 0.5, 0.50))
+    trail_be_margin_bps: float = 1.0       # breakeven mode locks cost + this many bps
 
     # --- shadow-only A/B: the SAME agent decisions replayed with fixed wider stops (report only) ---
     variant_stops_bps: tuple = (40.0, 60.0)

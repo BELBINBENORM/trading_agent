@@ -157,7 +157,7 @@ class DemoExecutor:
             return False
 
     def modify_stop(self, pid, new_sl):
-        """Live trailing: move the stop of the open MT5 position to new_sl (TRADE_ACTION_SLTP). Only ever tightens; skipped
+        """Move the stop (used when the model tightens it with 'update') of the open MT5 position to new_sl (TRADE_ACTION_SLTP). Only ever tightens; skipped
         if the price is already too close to it. Never raises."""
         try:
             self._ensure()

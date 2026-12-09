@@ -79,9 +79,9 @@ def test_gate_returns_lots_and_rejects_min_lot(tmp_path):
     assert not ok and why == "min_lot_exceeds_risk"
 
 
-def test_prompt_p44_rules_and_per_symbol_cost():
+def test_prompt_p45_rules_and_per_symbol_cost():
     import agent
-    assert PROMPT_VERSION == "p4.4"
+    assert PROMPT_VERSION == "p4.6"
     class C:                                                        # minimal client: captures the system prompt
         cfg = replace(CFG, round_trip_cost_bps=4.2)
         seen = ""
@@ -93,6 +93,7 @@ def test_prompt_p44_rules_and_per_symbol_cost():
            "spread_bps": 3.0, "spread_state": "normal", "session": "asia", "c1m": [[0, 0, 0, 0]], "c5m": [[0, 0, 0, 0]], "guide": []}
     agent.decide(C(), ctx, [], ["first_call"], symbol="BTCUSD#")
     assert "about 4.2 bps per round trip" in C.seen and "Closing early realises" in C.seen and "max 3" in C.seen
+    assert "trail" not in C.seen.lower().replace("trailing history", "") and "PRICE_LEVELS" in C.seen and "TRACK_RECORD" in C.seen
     u = agent.build_user_prompt(ctx, [], ["first_call"])
     assert '"rsi14"' not in u.split("FACTS_JSON:")[1].split("\n")[0]       # no duplicate of the SUMMARY facts
 

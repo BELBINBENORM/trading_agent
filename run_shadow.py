@@ -41,22 +41,16 @@ class Book:
     """Open positions + closed trades for one strategy."""
     def __init__(self):
         self.open, self.trades = [], []
-        self.tightened = []          # open positions whose stop was tightened by the trailing rule on the last bar
-        self.tight_prev = {}         # position id -> the stop it had BEFORE that bar
 
     def advance(self, ts, bar):
-        still, self.tightened, self.tight_prev = [], [], {}
+        still = []
         for p in self.open:
-            before = p["stop_px"]
             t = sc.advance(p, ts, bar)
             if t:
                 self.trades.append(t)
                 yield t
             else:
                 still.append(p)
-                if p["stop_by"] == "trail" and p["stop_px"] != before:
-                    self.tightened.append(p)
-                    self.tight_prev[p["id"]] = before
         self.open = still
 
 
@@ -81,11 +75,11 @@ class ShadowRunner:
         self.agent_book = Book()
         self.base_books = {k: Book() for k in bl.BASELINES}
         self.variant_stops = {f"agent_stop{int(b)}": b for b in cfg.variant_stops_bps}
-        self.variant_trails = {f"trail{int(round(l * 100))}": l for l in cfg.trail_variants}
-        # same agent decisions replayed: wider fixed stops (agent_stopNN) and trailing stops (trailNN: agent's own stop + trail)
+        # same agent decisions replayed: a fixed stop of NN bps (agent_stopNN) and the agent's own stop + one shadow trailing rule
+        # (config.trail_variants). The real book uses the agent's own stop and NEVER trails.
+        self.variant_trails = {k: (m, st, lk) for k, m, st, lk in cfg.trail_variants}
         self.variant_books = {k: Book() for k in (*self.variant_stops, *self.variant_trails)}
         self.closed_pending = []                 # trades closed by code that still need their closed_<id> call
-        self.trail_pending = {}                  # position id -> {old_stop, ts}: trailing stops moved by code that still need a trail_<id> call
         self.retry_seq, self._stop_pending, self._retry_delay_s = 0, False, None
         self.health = Health(cfg)
         self.rng = np.random.default_rng(cfg.shadow_seed)
@@ -109,18 +103,79 @@ class ShadowRunner:
         return {"open_positions": len(self.agent_book.open), "max_open_positions": self.cfg.max_open_positions,
                 "daily_loss_left_bps": round(self.cfg.daily_loss_limit_bps + s["realised_bps"], 1),
                 "trading_halted": s["halted"], "cooldown_until": s["cooldown_until"],
-                "spread_bps": ctx["spread_bps"], "max_spread_bps": self.cfg.max_spread_bps}
+                "spread_bps": ctx["spread_bps"], "max_spread_bps": self.cfg.max_spread_bps,
+                "PRICE_LEVELS": self._levels(ctx["price"], ctx)}
+
+    def _levels(self, px, ctx):
+        """ready-made price distances so the model does not do the arithmetic (small models got target / stop distances wrong)"""
+        c = self.cfg
+        lo = max(c.min_stop_bps, c.vol_stop_mult * float(ctx.get("realized_vol_60m_bps") or 0.0))
+        lo = min(lo, c.max_stop_bps)
+        usd = lambda b: round(px * b / 1e4, 1)
+        return {"price": round(px, 2), "stop_min_usd": usd(lo), "stop_max_usd": usd(c.max_stop_bps),
+                "long_stop_between": [round(px - usd(c.max_stop_bps), 1), round(px - usd(lo), 1)],
+                "short_stop_between": [round(px + usd(lo), 1), round(px + usd(c.max_stop_bps), 1)]}
+
+    def _closed_rows(self):
+        """this agent's own closed trades on this stock (single trades file, survives restarts), oldest first, with
+        duplicates removed (same side + entry + exit time = the same trade, e.g. a row written twice) and limited to
+        the last loss_history_max_age_h hours before the newest trade."""
+        seen, rows = set(), []
+        for r in store.read_rows(self.journal.trades_path):
+            if r.get("net_bps") is None:
+                continue
+            k = (r.get("side"), str(r.get("entry_ts")), str(r.get("exit_ts")))
+            if k in seen:
+                continue
+            seen.add(k)
+            rows.append(r)
+        rows.sort(key=lambda r: str(r.get("exit_ts")))
+        if rows:
+            newest = pd.Timestamp(rows[-1]["exit_ts"])
+            lim = pd.Timedelta(hours=self.cfg.loss_history_max_age_h)
+            rows = [r for r in rows if newest - pd.Timestamp(r["exit_ts"]) <= lim]
+        return rows
 
     def _losses(self):
-        """this agent's own last N losing trades on this stock (from its single trades file, so it survives restarts)"""
-        n = self.cfg.loss_history_n
-        if n <= 0:
+        """Up to loss_history_n DISTINCT kinds of the agent's own recent big losses, newest first. A kind = side + how the
+        trade ended (stop / agent_close / horizon). Scratch losses (smaller than loss_history_min_loss_bps) are skipped.
+        Five losses of the same kind are not sent five times: the newest is listed and repeats_in_window counts the rest."""
+        c = self.cfg
+        if c.loss_history_n <= 0:
             return []
-        rows = [r for r in store.read_rows(self.journal.trades_path) if (r.get("net_bps") or 0) < 0][-n:]
+        losses = [r for r in self._closed_rows() if float(r["net_bps"]) <= -c.loss_history_min_loss_bps][::-1]
         rd = lambda v: None if v is None else round(float(v), 2)
-        return [{"side": r.get("side"), "opened": str(r.get("entry_ts"))[5:16], "entry": rd(r.get("entry_raw")),
-                 "target": rd(r.get("target_px")), "exit": rd(r.get("exit_raw")), "result_bps": round(float(r["net_bps"]), 1),
-                 "ended_by": r.get("exit_reason"), "why_opened": (r.get("thesis") or "")[:120]} for r in rows]
+        groups, order = {}, []
+        for r in losses:
+            k = (r.get("side"), r.get("exit_reason"))
+            if k not in groups:
+                groups[k] = []
+                order.append(k)
+            groups[k].append(r)
+        out = []
+        for k in order[: c.loss_history_n]:
+            g = groups[k]
+            for r in g[: max(1, c.loss_history_max_per_pattern)]:
+                out.append({"side": r.get("side"), "opened": str(r.get("entry_ts"))[5:16], "entry": rd(r.get("entry_raw")),
+                            "target": rd(r.get("target_px")), "exit": rd(r.get("exit_raw")), "result_bps": round(float(r["net_bps"]), 1),
+                            "ended_by": r.get("exit_reason"), "repeats_in_window": len(g) - 1,
+                            "why_opened": (r.get("thesis") or "")[:120]})
+        return out
+
+    def _form(self):
+        """TRACK_RECORD: counts and means over the last form_window_n closed trades, wins and losses together, so the
+        model does not see only its failures. Code-computed; the model never counts."""
+        rows = self._closed_rows()[-self.cfg.form_window_n:]
+        if not rows:
+            return {}
+        net = [float(r["net_bps"]) for r in rows]
+        by = lambda key, vals: {v: {"n": sum(1 for r in rows if r.get(key) == v),
+                                    "mean_net_bps": round(sum(float(r["net_bps"]) for r in rows if r.get(key) == v) / max(1, sum(1 for r in rows if r.get(key) == v)), 1)}
+                                for v in vals if any(r.get(key) == v for r in rows)}
+        return {"last_trades": len(rows), "wins": sum(x > 0 for x in net), "losses": sum(x <= 0 for x in net),
+                "mean_net_bps": round(sum(net) / len(net), 1),
+                "by_side": by("side", ("long", "short")),
+                "by_ended": by("exit_reason", sorted({r.get("exit_reason") for r in rows if r.get("exit_reason")}))}
 
     def _log_review(self, p, ts, action, why):
         p.setdefault("reviews", []).append({"at": str(ts)[5:16], "model": self.cfg.model_id, "action": action,
@@ -134,16 +189,16 @@ class ShadowRunner:
             self.pid += 1
             pos = sc.new_position(f"P{self.pid}", d2.action, px, sb, self.cfg.max_hold_min, d2.thesis, names[0], ts,
                                   self.cfg, target_px=d2.target_price, expected_min=d2.horizon_min, next_check_at=nxt,
-                                  trail_lock=self.cfg.trail_live_lock, lots=d2.lots or None)      # None = the real book does not trail
+                                  lots=d2.lots or None)
             pos["reviews"] = []
             src = stop_source(d2, px, self.cfg, ctx)          # model | vol_floor | clamp
             pos["stop_src"] = src
             self.agent_book.open.append(pos)
-            for k, vb in self.variant_books.items():     # shadow-only mirrors: wider stop, or the agent's stop + trailing
+            for k, vb in self.variant_books.items():     # shadow-only mirrors: the same trade with a fixed stop
                 vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, px, self.variant_stops.get(k, sb),
                                                self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
                                                target_px=d2.target_price, expected_min=d2.horizon_min,
-                                               trail_lock=self.variant_trails.get(k),
+                                               trail=self.variant_trails.get(k),
                                                stop_src="code" if k in self.variant_stops else src, lots=pos["lots"]))
             if self.executor:
                 self.executor.open(pos["id"], d2.action, sb, pos["lots"])
@@ -175,6 +230,8 @@ class ShadowRunner:
                     p["stop_px"] = ns
                     p["stop_by"], p["stop_src"] = "stop", "model"
                     p["stop_bps"] = abs(ns / p["entry_px"] - 1) * 1e4
+                    if self.executor:                      # the real order must carry the tighter stop too
+                        self.executor.modify_stop(p["id"], ns)
 
     def _store_wake(self, plan, ts, px, delay_s=None):
         """the model's own wake-up conditions replace the old ones (only if its answer was valid)"""
@@ -235,7 +292,20 @@ class ShadowRunner:
     # ------------------------------------------------------------------ one call to the model
     @staticmethod
     def _retryable(err):
-        return bool(err) and not str(err).startswith(("http_401", "http_402", "http_403", "http_429", "missing_api_key"))
+        return bool(err) and not str(err).startswith(("http_401", "http_402", "http_403", "http_429", "http_5", "exc_", "missing_api_key"))
+
+    @staticmethod
+    def _gain_bps(d, px):
+        """signed target distance from the price the gate sees, in bps (None if not a trade with a target)"""
+        if d.action not in ("long", "short") or not d.target_price or not px:
+            return None
+        return round((d.target_price / px - 1) * 1e4 * (1 if d.action == "long" else -1), 1)
+
+    @staticmethod
+    def _stop_bps(d, px):
+        if d.action not in ("long", "short") or not d.invalidation_price or not px:
+            return None
+        return round(abs(d.invalidation_price / px - 1) * 1e4, 1)
 
     def _log_call(self, ts, names, plan, meta, results, ctx, attempt, retry_note=None):
         prim = plan.primary()
@@ -253,7 +323,9 @@ class ShadowRunner:
                                    "next_check_min": plan.next_check_min, "cooldown_min": plan.cooldown_min,
                                    **{k: v for k, v in meta.items() if plan.valid_json is False or k not in DIAG},
                                    "health_fails": self.health.fails, "retry_note": retry_note,
-                                   "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"]})
+                                   "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"],
+                                   "call_price": ctx["price"], "gain_bps": self._gain_bps(prim, ctx["price"]),
+                                   "stop_bps_requested": self._stop_bps(prim, ctx["price"])})
         self.decisions.append({"action": act, "valid_json": plan.valid_json, "latency_s": meta["latency_s"],
                                "gate_reason": pr[2] if act in ("long", "short") else None})
 
@@ -264,7 +336,7 @@ class ShadowRunner:
                 sc.mark(p, ctx["price"], ts)
                 self._path(df, i, p)
         stopping = self.mode == "stopping"
-        attempt, prev_err = 0, None
+        attempt, prev_err, t_step = 0, None, time.time()
         while True:                      # first failure of a streak: repeated at once, with a DIFFERENT prompt (error note + temperature 0.3)
             attempt += 1
             note = prev_err or (self.health.last_error if self.health.fails else None)
@@ -272,9 +344,9 @@ class ShadowRunner:
                 self.retry_seq += 1
             plan, meta = decide(self.client, ctx, self.agent_book.open, names, symbol=self.cfg.symbol,
                                 wake=self.trig.wake, limits=self._limits(ctx), stop_request=stopping,
-                                losses=self._losses(), retry_error=note, retry_n=self.retry_seq)
+                                losses=self._losses(), form=self._form(), retry_error=note, retry_n=self.retry_seq)
             if (plan.valid_json or attempt > self.cfg.retry_now or not self._retryable(plan.error)
-                    or self.health.fails > 0):
+                    or self.health.fails > 0 or time.time() - t_step > self.cfg.llm_max_seconds_per_step):
                 break
             prev_err = plan.error
             self._log_call(ts, names, plan, meta, [], ctx, attempt, note)
@@ -290,7 +362,7 @@ class ShadowRunner:
         decided = {d2.position_id for d2, _, _ in results if d2.position_id}
         for n in names:                                   # review calls where the model said nothing about the trade
             for p in self.agent_book.open:
-                if n.endswith(f"_{p['id']}") and not n.startswith(("move_", "trail_")) and p["id"] not in decided:
+                if n.endswith(f"_{p['id']}") and not n.startswith("move_") and p["id"] not in decided:
                     self._log_review(p, ts, "hold", "(no comment)")
                     p["reviewed"] = True
                     p["next_check_at"] = None
@@ -303,7 +375,7 @@ class ShadowRunner:
             delay = self.health.fail(ts, plan.error, meta.get("retry_after_s"))
         self._store_wake(plan, ts, ctx["price"], delay)
         self._log_call(ts, names, plan, meta, results, ctx, attempt, note)
-        entry_names = [n for n in names if not n.startswith(("closed_", "trail_"))]     # code-exit / trailing-stop calls are not entry events
+        entry_names = [n for n in names if not n.startswith("closed_")]     # code-exit calls are not entry events
         if self.mode != "running" or "user_stop" in names or not entry_names:
             return
         # baselines on the same call event
@@ -327,18 +399,9 @@ class ShadowRunner:
             self.journal.log_trade(t)
             if self.executor:
                 self.executor.settle(t["id"], t["exit_reason"])
-            if t["exit_reason"] != "agent_close":        # closed by code (stop / trail / target / time): the model is called at once
+            if t["exit_reason"] != "agent_close":        # closed by code (stop / target / time): the model is called at once
                 self.closed_pending.append(t)
                 self.trig.wake[:] = [w for w in self.trig.wake if w.get("trade") != t["id"]]
-        if self.executor:                                # live trailing: move the stop on the MT5 order
-            for p in self.agent_book.tightened:
-                self.executor.modify_stop(p["id"], p["stop_px"])
-        if self.cfg.trail_call_enabled:                  # CODE moved a trailing stop: remember it, the model is told on this bar
-            for p in self.agent_book.tightened:
-                told = p.setdefault("told_stop", self.agent_book.tight_prev.get(p["id"], p["stop_px"]))
-                if abs(p["stop_px"] - told) / p["entry_raw"] * 1e4 < self.cfg.trail_call_min_step_bps:
-                    continue
-                self.trail_pending.setdefault(p["id"], {"old_stop": told, "ts": ts})
         for k, b in self.base_books.items():
             for t in b.advance(ts, bar):
                 self.journal.log_baseline(k, t)
@@ -359,7 +422,6 @@ class ShadowRunner:
         # 3) decisions as of this bar's close
         if self.mode != "running":
             self.closed_pending.clear()                   # no re-entry calls while winding down
-            self.trail_pending.clear()
         self.closed_pending = [t for t in self.closed_pending
                                if (ts - t["exit_ts"]).total_seconds() / 60 <= self.cfg.closed_call_max_age_min]
         if not self.health.can_call(ts):                  # backing off / DEGRADED / key problem: no call (probe time not reached)
@@ -371,32 +433,8 @@ class ShadowRunner:
         if self.closed_pending:
             names = self.trig.closed_call(ts, ctx, self.closed_pending, float(bar["close"]), names)
             self.closed_pending = []
-        if self.trail_pending:
-            names = self._trail_call(ts, ctx, names)
         if names:
             self._run_call(df, i, ctx, names)
-
-    def _trail_call(self, ts, ctx, names):
-        """tell the model that code moved trailing stop(s) and ask about the next trade (overlapping trading)"""
-        live = {p["id"]: p for p in self.agent_book.open if p.get("entry_raw") is not None}
-        moved = []
-        for pid, e in list(self.trail_pending.items()):
-            p = live.get(pid)
-            if p is None or (ts - e["ts"]).total_seconds() / 60 > self.cfg.closed_call_max_age_min:
-                del self.trail_pending[pid]                  # closed meanwhile (closed_ call covers it) or too old
-                continue
-            sgn = 1 if p["side"] == "long" else -1
-            moved.append({"id": pid, "side": p["side"], "old_stop": e["old_stop"], "new_stop": p["stop_px"], "entry": p["entry_raw"],
-                          "pnl_bps": p["unrealised_bps"], "peak_bps": p["mfe_bps"],
-                          "locked_bps": sgn * (p["stop_px"] / p["entry_raw"] - 1) * 1e4})
-        if not moved:
-            return names
-        out = self.trig.trail_call(ts, ctx, moved, names, slots=(len(self.agent_book.open), self.cfg.max_open_positions))
-        if out is not names and len(out) > len(names):       # a call is made: the model has now heard about these stops
-            for m in moved:
-                live[m["id"]]["told_stop"] = m["new_stop"]
-            self.trail_pending.clear()
-        return out
 
     def finish(self):
         rep = build_report(self.run_id, self.agent_book.trades,

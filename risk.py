@@ -102,7 +102,7 @@ def lots_for(stop_bps: float, price: float, cfg=CFG):
 
 def open_risk_bps(p) -> float:
     """bps still at risk on an open trade = distance from entry to its CURRENT stop on the losing side.
-    A trailing / tightened stop that already locks profit leaves 0 risk, so it no longer blocks an overlapping trade.
+    A stop the model tightened past entry (locking profit) leaves 0 risk, so it no longer blocks an overlapping trade.
     A trade not filled yet uses its planned stop distance."""
     if p.get("entry_raw") and p.get("stop_px"):
         sgn = 1 if p["side"] == "long" else -1

@@ -48,11 +48,11 @@ class TriggerEngine:
         return names
 
     # ---------------------------------------------------------------- call after a code exit
-    CLOSE_WHY = {"stop": "its stop-loss was hit", "trail": "its trailing stop was hit (profit locked)",
+    CLOSE_WHY = {"stop": "its stop-loss was hit",
                  "target": "its target was reached", "horizon": "its maximum hold time ran out"}
 
     def closed_call(self, ts, ctx, closed, px, names) -> list:
-        """Trades closed by CODE (stop, trail, target, time): call the model now with trigger closed_<id>. Ignores the
+        """Trades closed by CODE (stop, target, time): call the model now with trigger closed_<id>. Ignores the
         minimum gap and the hourly cap, counts toward the daily budget (the review reserve still applies), and clears the
         wake conditions tied to those trades. `names` = what check() already returned for this bar."""
         cfg, notes, cn = self.cfg, [], []
@@ -76,31 +76,6 @@ class TriggerEngine:
             self.last_any = ts
         ctx["call_notes"] = notes + list(ctx.get("call_notes") or [])
         return cn + list(names)
-
-    # ---------------------------------------------------------------- call after CODE moved a trailing stop
-    def trail_call(self, ts, ctx, moved, names, slots=None) -> list:
-        """CODE tightened the trailing stop of one or more open trades: call the model now with trigger trail_<id>.
-        `moved` = [{id, side, old_stop, new_stop, entry, pnl_bps, locked_bps, peak_bps}]. Like closed_call: ignores any
-        minimum gap and the hourly cap, counts toward the daily budget (the review reserve still applies), keeps the wake
-        conditions. The note tells the model what moved and asks about the next trade WITHOUT waiting for these to close."""
-        cfg, notes, tn = self.cfg, [], []
-        day = ts.date()
-        if not moved or (not names and self.fired_today.get(day, 0) >= cfg.max_triggers_per_day + cfg.review_reserve_calls):
-            return list(names)
-        for m in moved:
-            tn.append(f"trail_{m['id']}")
-            notes.append(f"CODE moved the trailing stop of your {m['side']} trade {m['id']}: {m['old_stop']:,.2f} -> {m['new_stop']:,.2f} "
-                         f"(it only tightens; it now locks {m['locked_bps']:+.1f} bps of profit; the trade is {m['pnl_bps']:+.1f} bps, "
-                         f"best so far {m['peak_bps']:+.1f}). Decide for this trade: hold, update or close.")
-        free = "" if slots is None else f" {slots[0]} of {slots[1]} trade slots are open."
-        notes.append("Then decide about the NEXT trade: you do not have to wait for the open trade(s) to close. If you see another "
-                     "good setup now (same direction while the open trade is in profit; the gate rejects averaging down), open it as an "
-                     f"overlapping trade, or say wait.{free}")
-        if not names:
-            self.fired_today[day] = self.fired_today.get(day, 0) + 1
-            self.last_any = ts
-        ctx["call_notes"] = notes + list(ctx.get("call_notes") or [])
-        return tn + list(names)
 
     # ---------------------------------------------------------------- move mode
     def _move(self, df, i):
