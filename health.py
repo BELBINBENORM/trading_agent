@@ -29,6 +29,10 @@ class Health:
         self.fails += 1
         self.last_error = str(error)
         probe = c.probe_min * 60.0
+        if str(error) == "all_keys_exhausted":       # every key is cooling: sleep until the first one is back, no probing
+            delay = max(float(retry_after_s or probe), 1.0)
+            self.next_ok = ts + pd.Timedelta(seconds=delay)
+            return delay
         if str(error).startswith(HARD):
             self.paused = f"key / credit problem: {error}"
             delay = probe

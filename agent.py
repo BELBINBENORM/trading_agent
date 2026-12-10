@@ -289,7 +289,8 @@ def decide(client: LLMClient, ctx, open_positions, triggers, symbol="BTCUSD", wa
             "raw": res.raw or (res.text or "")[:300], "http_body": res.http_body,
             "finish_reason": res.finish_reason, "retry_after_s": res.retry_after_s,
             "prompt_chars": len(system) + len(user), "prompt_tokens_est": (len(system) + len(user)) // 4,
-            "rl_remaining_tokens": getattr(res, "rl_remaining_tokens", None)}
+            "rl_remaining_tokens": getattr(res, "rl_remaining_tokens", None),
+            "key_slot": getattr(res, "key_slot", None)}
     if res.error:
         return Plan(valid_json=False, error=res.error), meta
     plan = parse_plan(res.text, {p["id"] for p in open_positions})

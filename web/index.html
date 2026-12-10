@@ -142,6 +142,10 @@ function healthCell(q){const h=q.health;if(!h)return"–";
   const chip=h.paused?`<span class="chip stp">PAUSED</span>`:h.degraded?`<span class="chip stp">DEGRADED</span>`:h.fails?`<span class="chip mid">backoff</span>`:`<span class="pos">ok</span>`;
   return`${chip} · failures in a row: ${h.fails} · ${esc(h.paused||h.last_error||"no error")}${h.next_ok&&h.fails?" · next call "+hm(h.next_ok)+" UTC":""}`}
 
+function keyCell(q){const k=q.keys;if(!k)return"–";
+  return`key ${k.slot}/${k.n}${k.cooling?` · <span class="neg">${k.cooling} cooling</span>`:""} · ${k.calls_hour} calls/h · ${k.fails_hour} failed/h`
+    +(q.next_wake?` · wake ${hm(q.next_wake)} UTC (${esc(q.wake_why||"")})`:"")}
+
 function tables(){
   const A=S.agents,tot=A.reduce((s,a)=>s+a.current.total,0),openN=A.reduce((s,a)=>s+a.open,0);
   const best=[...A].sort((a,b)=>b.current.total-a.current.total)[0];
@@ -161,7 +165,7 @@ function tables(){
   $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th class='l'>Condition by</th><th class='l'>Condition</th><th class='l'>Now</th><th class='l'>Needs</th><th class='l'>Status</th><th>Calls this hour</th><th>Calls today</th><th>Open trades</th><th class='l'>Agent health</th></tr>"+
     A.flatMap(a=>(a.quiet||[]).flatMap(q=>{const cs=q.agent_mode&&q.agent_mode!=="running"?[{src:"user",name:"user "+q.agent_mode,now:q.agent_mode==="cooling"&&q.cool_until?"cooling until "+hm(q.cool_until)+" UTC":"–",need:"press Start",state:q.agent_mode}]:q.conditions&&q.conditions.length?q.conditions:[{src:"code",name:q.mode==="legacy"?"legacy triggers (stretch / volatility / levels / session)":"waiting for data",now:"–",need:"–",state:"–"}];
       return cs.map((c,k)=>{const first=k===0,st=c.state||"";const hot=/^(TRIGGER|met)/.test(st);
-        return`<tr class="${first?"first":""}">${first?`<td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td>`:"<td></td><td></td>"}<td class="l">${esc(c.src)}</td><td class="l">${esc(c.name)}</td><td class="l">${esc(c.now)}</td><td class="l">${esc(c.need)}</td><td class="l ${hot?"pos":""}">${esc(st)}</td>${first?`<td>${q.calls_hour??"–"}</td><td>${q.calls_day??"–"}</td><td>${q.open??"–"}</td><td class="l">${healthCell(q)}</td>`:"<td></td><td></td><td></td><td></td>"}</tr>`})})).join("");
+        return`<tr class="${first?"first":""}">${first?`<td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td>`:"<td></td><td></td>"}<td class="l">${esc(c.src)}</td><td class="l">${esc(c.name)}</td><td class="l">${esc(c.now)}</td><td class="l">${esc(c.need)}</td><td class="l ${hot?"pos":""}">${esc(st)}</td>${first?`<td>${q.calls_hour??"–"}</td><td>${q.calls_day??"–"}</td><td>${q.open??"–"}</td><td class="l">${healthCell(q)}<br>${keyCell(q)}</td>`:"<td></td><td></td><td></td><td></td>"}</tr>`})})).join("");
   const VC=S.variant_cols||[],vf=c=>c&&c.n?`<span class="${cl(c.total)}">${f1(c.total)}</span> <span class="sub">(${f2(c.mean)} · n=${c.n})</span>`:"–";
   $("variants").innerHTML="<tr><th>Model</th><th>Stock</th>"+VC.map(x=>"<th>"+x[1]+"</th>").join("")+"<th>Avg MFE bps</th><th>Avg MAE bps</th></tr>"+
     A.flatMap(a=>Object.keys(a.variants||{}).map(s=>{const v=a.variants[s];return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(s)}</td>${VC.map(x=>"<td>"+vf(v[x[0]])+"</td>").join("")}<td>${v.avg_mfe_bps==null?"–":f1(v.avg_mfe_bps)}</td><td>${v.avg_mae_bps==null?"–":f1(v.avg_mae_bps)}</td></tr>`})).join("");

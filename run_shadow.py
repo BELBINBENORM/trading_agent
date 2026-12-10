@@ -324,7 +324,7 @@ class ShadowRunner:
                                                  for w in self.trig.wake],
                                    "next_check_min": plan.next_check_min, "cooldown_min": plan.cooldown_min,
                                    **{k: v for k, v in meta.items() if plan.valid_json is False or k not in DIAG},
-                                   "health_fails": self.health.fails, "retry_note": retry_note,
+                                   "health_fails": self.health.fails, "retry_note": retry_note, "key_slot": meta.get("key_slot"),
                                    "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"],
                                    "call_price": ctx["price"], "gain_bps": self._gain_bps(prim, ctx["price"]),
                                    "stop_bps_requested": self._stop_bps(prim, ctx["price"])})

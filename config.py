@@ -37,6 +37,9 @@ def _load_symbol_status():
 
 ACTIVE_SYMBOLS, INACTIVE_SYMBOLS = _load_symbol_status()
 
+# API-key env prefix per symbol: 1_GROQ_API_KEY (BTCUSD#), 2_GROQ_API_KEY (GOLD24-7.i#). Legacy "<SYMBOL>_GROQ_API_KEY" names still work.
+SYMBOL_KEY_PREFIX = {"BTCUSD#": os.getenv("BTCUSD_KEY_PREFIX", "1"), "GOLD24-7.i#": os.getenv("GOLD_KEY_PREFIX", "2")}
+
 PROMPT_VERSION = "p4.8"
 
 
@@ -97,6 +100,14 @@ class Config:
     # when the cap is reached. There is NO fixed minimum gap between two requests any more (0 = cap off).
     max_requests_per_min: int = int(os.getenv("MAX_REQUESTS_PER_MIN", "10"))
     openrouter_rpm: int = 20
+    # --- API-key pool (llm_client.KeyPool): rotation on quota / dead key, see .env.example
+    key_rotate_regex: str = os.getenv("KEY_ROTATE_REGEX", r"per ?day|perday|daily|rpd|tpd|quota|resource_exhausted|exceeded your current quota")
+    key_reset_hour_utc: int = int(os.getenv("KEY_RESET_HOUR_UTC", "7"))          # daily quota comes back at the next HH:00 UTC
+    key_auth_cool_s: float = float(os.getenv("KEY_AUTH_COOL_S", str(6 * 3600)))   # 401/403: key cooling time
+    key_long_retry_after_s: float = float(os.getenv("KEY_LONG_RETRY_AFTER_S", "600"))   # Retry-After above this replaces the reset time
+    key_short_retry_after_s: float = float(os.getenv("KEY_SHORT_RETRY_AFTER_S", "120"))  # below this a 429 is per-minute: no rotation
+    key_primary_retry_s: float = float(os.getenv("KEY_PRIMARY_RETRY_S", "1800"))        # primary key is tried again this often
+    key_stats_window_s: float = float(os.getenv("KEY_STATS_WINDOW_S", "3600"))          # dashboard "last hour"
 
     # --- symbols traded at the same time in ONE process: (symbol, round-trip cost bps, EMA100 stretch trigger bps)
     # BTC values are the measured ones. The GOLD numbers are PLACEHOLDERS: set gold's real spread and a trigger
