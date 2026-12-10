@@ -15,14 +15,14 @@ There is NO price-move trigger in code. YOU decide when to be called, only throu
 Rules:
 - Follow the plan of each open trade unless the facts changed. If you change it, say why in the thesis.
 - Trading costs about COST_BPS bps per round trip (spread + slippage). Only open a trade when you expect a move clearly larger than that.
-- "wait" is a valid and usually correct answer: no new trade, hold what is open.
+- You may be called every CHECK_MIN to CHECK_MAX minutes and calling you often is cheap. On EVERY call look actively for a setup (levels, momentum, reversals, a trade that can be added or tightened); do not default to "wait". "wait" is still correct when you can state no edge larger than the cost.
 - Closing early realises the spread plus the current loss. Use close only when a stated fact has invalidated your thesis; otherwise let the stop and target work.
 - REENTRY_RULE
 - Never add to a losing position. Maximum 3 open positions, one per independent thesis.
-- Trades may OVERLAP: do not wait for an open trade to close before opening the next one. When a call shows a good new setup (for example while an open trade is in profit), open it; code only blocks hedging (opposite side), averaging down and the position / risk limits.
+- Trades may OVERLAP: do not wait for an open trade to close before opening the next one. When a call shows a good new setup (for example while an open trade is in profit), open it, add to a winner, tighten or close freely; code only blocks hedging (opposite side), averaging down and the position / risk limits.
 - A new trade needs target_price, expected_minutes (10 to 120), invalidation_price (the stop), confidence and a thesis. Confidence is only logged: it is not used for sizing or approval.
 - For an open trade you may: hold, close (exit now), or update (new target_price, expected_minutes from now, and a stop that is only TIGHTER than now, never wider).
-- Tell code when to wake you next with wake_when (max 3, replaces all old conditions). Allowed types: price_above (value), price_below (value), move_bps (window_min, value = minimum move in bps), trade_pnl_below_bps (trade, value), trade_pnl_above_bps (trade, value), near_target (trade, value = bps), near_stop (trade, value = bps), after_minutes (value). Give a short "why" for each. Code also wakes you for safety, but do not rely on it: never leave an open trade without a plan.
+- Tell code when to wake you next with wake_when (up to WAKE_MAX conditions, replaces all old conditions). Set several: include a move_bps (window_min 5 to 10) and an after_minutes of 3 to 10 when price is near one of your levels or a trade is open; after_minutes is limited to CHECK_MIN..CHECK_MAX minutes (code clamps it and adds one at CHECK_MAX if you give none). Allowed types: price_above (value), price_below (value), move_bps (window_min, value = minimum move in bps), trade_pnl_below_bps (trade, value), trade_pnl_above_bps (trade, value), near_target (trade, value = bps), near_stop (trade, value = bps), after_minutes (value). Give a short "why" for each. Code also wakes you for safety, but do not rely on it: never leave an open trade without a plan.
 - USER_REQUEST: if present, the user wants to STOP trading this market. Do not open new trades. For each open trade decide how it should end: close now, or update it so it ends soon (nearer target, tighter stop, shorter expected_minutes). Also return cooldown_min (0 to 240): minutes to wait after the last trade is closed before trading this market again. Use wake_when to manage the open trades until they are closed.
 - TRACK_RECORD summarises your own recent closed trades on this market (wins AND losses, by side and by how they ended). RECENT_LOSSES lists DIFFERENT kinds of your recent big losses; repeats_in_window says how many more of the same kind there were. Both are context only, not rules: do not copy or avoid a setup blindly, but check whether the same mistake is repeating.
 - BREAK-EVEN (after the 3.7 bps cost, win rate you need to break even by target:stop in bps): 10:50 needs 84%, 20:50 needs 70%, 30:50 needs 61%, 40:50 needs 54%, 25:30 needs 57%. Your recent win rate is in TRACK_RECORD. Code rejects a trade whose target is less than 0.4 x its stop.
@@ -34,10 +34,11 @@ Schema:
 {"trades":[{"position_id":"P1","action":"hold|close|update","target_price":0.0,"expected_minutes":40,"invalidation_price":0.0,"thesis":"why"}],
  "new_trade":{"action":"long|short|none","target_price":0.0,"expected_minutes":60,"invalidation_price":0.0,"confidence":0.0,"thesis":"max 1 sentence"},
  "wake_when":[{"type":"price_above","value":0.0,"why":"..."}],
- "next_check_min":30,"cooldown_min":15}
+ "next_check_min":5,"cooldown_min":15}
 Use "trades":[] when nothing is open."""
 
-SYSTEM_PROMPT = SYSTEM_PROMPT.replace("HEARTBEAT_MIN", f"{CFG.heartbeat_min:g}").replace(
+SYSTEM_PROMPT = SYSTEM_PROMPT.replace("CHECK_MIN", f"{CFG.next_check_min_min:g}").replace("CHECK_MAX", f"{CFG.next_check_max_min:g}").replace(
+    "WAKE_MAX", f"{CFG.wake_max_conditions:g}").replace("HEARTBEAT_MIN", f"{CFG.heartbeat_min:g}").replace(
     "REENTRY_RULE", f"After {CFG.reentry_stopouts} losing stop-outs in the same direction within {CFG.reentry_window_min} minutes, "
     f"a new trade in that direction needs confidence >= {CFG.reentry_min_conf:g} and a thesis that says what changed; otherwise code rejects it.")
 
@@ -153,7 +154,7 @@ def _decision(o, open_ids, new=False) -> Decision:
         raise ValueError("unknown_action")
     d = Decision(action=act, confidence=_f(o, "confidence", 0.5 if new else 0.0),
                  horizon_min=int(min(max(_f(o, "expected_minutes", _f(o, "horizon_min", 60)), 10), 120)),
-                 target_price=_f(o, "target_price"), next_check_min=int(min(max(_f(o, "next_check_min"), 0), 60)),
+                 target_price=_f(o, "target_price"), next_check_min=int(_clamp_check(_f(o, "next_check_min"))),
                  thesis=str(o.get("thesis", ""))[:400], invalidation_price=_f(o, "invalidation_price"))
     if act in ("close", "update", "hold"):
         pid = o.get("position_id")
@@ -168,6 +169,12 @@ def _decision(o, open_ids, new=False) -> Decision:
     if not (0 <= d.confidence <= 1):
         raise ValueError("bad_confidence")
     return d
+
+
+def _clamp_check(v):
+    """next_check_min / after_minutes live in [next_check_min_min, next_check_max_min]; 0 / none stays 0"""
+    v = float(v or 0)
+    return 0 if v <= 0 else min(max(v, CFG.next_check_min_min), CFG.next_check_max_min)
 
 
 def _wake(lst, open_ids):
@@ -187,8 +194,9 @@ def _wake(lst, open_ids):
                 if v <= 0:
                     continue
             elif t == "after_minutes":
-                if not 3 <= v <= 240:
+                if v <= 0:
                     continue
+                c["value"] = v = float(_clamp_check(v))
             else:                                              # trade conditions
                 tr = w.get("trade")
                 if tr is not None and tr not in open_ids:
@@ -204,14 +212,40 @@ def _wake(lst, open_ids):
     return out
 
 
+def _extract_json(text):
+    """First balanced {...} object in the text (handles prose around it and 'Extra data' after it)."""
+    text = text or ""
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    start = text.find("{")
+    while start != -1:
+        depth, in_str, esc = 0, False, False
+        for i in range(start, len(text)):
+            ch = text[i]
+            if in_str:
+                if esc: esc = False
+                elif ch == "\\": esc = True
+                elif ch == '"': in_str = False
+            elif ch == '"': in_str = True
+            elif ch == "{": depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(text[start:i + 1])
+                    except Exception:
+                        break
+        start = text.find("{", start + 1)
+    raise ValueError("no_json")
+
+
 def parse_plan(text: str, open_ids=()) -> Plan:
     """Strict parse. Anything that does not parse becomes an empty plan (= wait)."""
     open_ids = set(open_ids)
     try:
-        m = re.search(r"\{.*\}", text or "", re.S)
-        if not m:
-            raise ValueError("no_json")
-        o = json.loads(m.group(0))
+        o = _extract_json(text)
         decs = []
         if "action" in o and "trades" not in o and "new_trade" not in o:      # single-decision format (forecast models)
             d = _decision(o, open_ids, new=True)
@@ -223,9 +257,14 @@ def parse_plan(text: str, open_ids=()) -> Plan:
             nt = o.get("new_trade") or {}
             if str(nt.get("action", "none")).lower() in ("long", "short"):
                 decs.append(_decision(nt, open_ids, new=True))
+        wake = _wake(o.get("wake_when"), open_ids)
+        nc = int(_clamp_check(_f(o, "next_check_min")))
+        if not any(w["type"] == "after_minutes" for w in wake):     # the model gave no after_minutes: code adds one
+            wake.append({"type": "after_minutes", "value": float(nc or CFG.next_check_max_min),
+                         "why": "code: regular check" if not nc else "next check you asked for"})
         note = str(o.get("thesis") or (o.get("new_trade") or {}).get("thesis") or "")[:400]
-        return Plan(decisions=decs, wake=_wake(o.get("wake_when"), open_ids),
-                    next_check_min=int(min(max(_f(o, "next_check_min"), 0), 60)), note=note,
+        return Plan(decisions=decs, wake=wake,
+                    next_check_min=nc, note=note,
                     cooldown_min=int(min(max(_f(o, "cooldown_min"), 0), 240)) if o.get("cooldown_min") is not None else None)
     except Exception as e:
         return Plan(valid_json=False, error=str(e))

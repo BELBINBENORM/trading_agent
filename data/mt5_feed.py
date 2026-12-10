@@ -20,11 +20,10 @@ def server_to_utc(index: pd.DatetimeIndex, offset_hours: int = None) -> pd.Datet
 
 
 def from_mt5(n_bars: int = 6000, symbol: str = None) -> pd.DataFrame:
-    import MetaTrader5 as mt5  # type: ignore
-    if not mt5.initialize():
-        raise RuntimeError(f"MT5 init failed: {mt5.last_error()}")
+    from data import mt5_session
     sym = symbol or CFG.symbol
-    try:
+    with mt5_session.lock:
+        mt5 = mt5_session.ensure()          # connects once and stays connected; no shutdown per poll
         if not mt5.symbol_select(sym, True):
             names = [s.name for s in (mt5.symbols_get("*BTC*") or [])]
             raise RuntimeError(f"Symbol '{sym}' not found. BTC symbols on this server: {names}")
@@ -33,8 +32,6 @@ def from_mt5(n_bars: int = 6000, symbol: str = None) -> pd.DataFrame:
         if rates is None or len(rates) == 0:
             raise RuntimeError(f"No bars for {sym}: {mt5.last_error()}. "
                                "Open a BTC M1 chart once so MT5 downloads history, then retry.")
-    finally:
-        mt5.shutdown()
     df = pd.DataFrame(rates)
     df.index = pd.to_datetime(df["time"], unit="s")
     df.index = server_to_utc(df.index)

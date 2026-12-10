@@ -18,6 +18,7 @@ import time
 
 import store
 from config import CFG
+from data import mt5_session
 
 
 class ExecutorError(RuntimeError):
@@ -40,14 +41,17 @@ class DemoExecutor:
             self.trades_path = os.path.join(cfg.log_dir, f"{run_id}_demo_trades.jsonl")
         self.tickets = {}      # agent position id -> MT5 position ticket
         self.settled = set()
+        self.pending_close = {}   # pid -> reason, closes that failed and must be retried
         self.results = []      # realised demo trades
         self._startup_checks()
 
     # ---------- helpers ----------
     def _ensure(self):
-        """run_shadow's feed calls mt5.shutdown() after every poll, so reconnect before each action."""
-        if not self.mt5.initialize():
-            raise ExecutorError(f"MT5 initialize failed: {self.mt5.last_error()}")
+        """Shared process-wide MT5 session (data/mt5_session.py): connects once, re-inits only if it dropped."""
+        try:
+            mt5_session.ensure(self.mt5)
+        except Exception as e:
+            raise ExecutorError(f"MT5 initialize failed: {e}")
 
     def _log(self, path, row):
         row = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), **row}
@@ -198,41 +202,74 @@ class DemoExecutor:
 
     def settle(self, pid, reason="shadow_exit"):
         """The shadow position ended (horizon / stop / agent close). Close the real one if still open
-        and record the realised demo result. Safe to call twice."""
+        and record the realised demo result. Safe to call twice. A failed close is kept in
+        self.pending_close and retried on the next settle()/retry_pending() call, never lost."""
+        self.retry_pending(skip=pid)
         if pid in self.settled:
             return
-        try:
-            self._ensure()
-            pos = self._find(pid)
-            if pos is not None:
-                res = self._close_position(pos, pid)
-                self._log(self.orders_path, {"event": "close", "id": pid, "ticket": pos.ticket,
-                                             "fill_price": res.price, "why": reason})
-                print(f"[executor] CLOSE {pid} ({reason}) @ {res.price}")
-            self._record_result(pid)
-            self.settled.add(pid)
-        except Exception as e:
-            self._log(self.orders_path, {"event": "close_error", "id": pid, "error": str(e)})
-            print(f"[executor] close {pid} FAILED: {e}")
-
-    def close_all(self, reason="shutdown"):
-        """Close every position carrying this bot's magic number (startup orphans / Ctrl-C)."""
-        try:
-            self._ensure()
-            for pos in self._mine():
-                pid = pos.comment[3:] if pos.comment.startswith("ta:") else str(pos.ticket)
-                try:
-                    res = self._close_position(pos, reason)
-                    self.tickets.setdefault(pid, pos.ticket)
-                    self._log(self.orders_path, {"event": "close", "id": pid, "ticket": pos.ticket,
-                                                 "fill_price": res.price, "why": reason})
-                    print(f"[executor] CLOSE {pid} ({reason}) @ {res.price}")
+        retries = self.cfg.close_retries
+        err = None
+        for attempt in range(1, retries + 1):
+            try:
+                with mt5_session.lock:
+                    self._ensure()
+                    pos = self._find(pid)
+                    if pos is not None:
+                        res = self._close_position(pos, pid)
+                        self._log(self.orders_path, {"event": "close", "id": pid, "ticket": pos.ticket,
+                                                     "fill_price": res.price, "why": reason})
+                        print(f"[executor] CLOSE {pid} ({reason}) @ {res.price}")
                     self._record_result(pid)
                     self.settled.add(pid)
-                except Exception as e:
-                    print(f"[executor] close_all {pid} FAILED: {e}")
+                    self.pending_close.pop(pid, None)
+                return
+            except Exception as e:
+                err = e
+                if attempt < retries:
+                    time.sleep(self.cfg.close_retry_gap_s)
+        self.pending_close[pid] = reason
+        self._log(self.orders_path, {"event": "close_error", "id": pid, "error": str(err), "pending": True})
+        print(f"[executor] close {pid} FAILED after {retries} tries, kept for retry: {err}")
+
+    def retry_pending(self, skip=None):
+        """Retry closes that failed earlier. Called from settle() and from the poll loop."""
+        for pid, reason in list(self.pending_close.items()):
+            if pid != skip:
+                self.settle(pid, reason)
+
+    def close_all(self, reason="shutdown"):
+        """Close every position carrying this bot's magic number (startup orphans / Ctrl-C).
+        Retries each close; anything still open afterwards is printed and logged, never silent."""
+        failed = []
+        try:
+            with mt5_session.lock:
+                self._ensure()
+                for pos in self._mine():
+                    pid = pos.comment[3:] if pos.comment.startswith("ta:") else str(pos.ticket)
+                    err = None
+                    for attempt in range(1, self.cfg.close_retries + 1):
+                        try:
+                            res = self._close_position(pos, reason)
+                            self.tickets.setdefault(pid, pos.ticket)
+                            self._log(self.orders_path, {"event": "close", "id": pid, "ticket": pos.ticket,
+                                                         "fill_price": res.price, "why": reason})
+                            print(f"[executor] CLOSE {pid} ({reason}) @ {res.price}")
+                            self._record_result(pid)
+                            self.settled.add(pid)
+                            self.pending_close.pop(pid, None)
+                            err = None
+                            break
+                        except Exception as e:
+                            err = e
+                            if attempt < self.cfg.close_retries:
+                                time.sleep(self.cfg.close_retry_gap_s)
+                    if err is not None:
+                        failed.append((pid, pos.ticket, str(err)))
         except Exception as e:
-            print(f"[executor] close_all FAILED: {e}")
+            failed.append(("*", None, str(e)))
+        for pid, ticket, err in failed:
+            self._log(self.orders_path, {"event": "close_all_error", "id": pid, "ticket": ticket, "error": err, "why": reason})
+            print(f"[executor] !!! close_all {pid} (ticket {ticket}) FAILED, position may still be OPEN on MT5: {err}")
 
     def _record_result(self, pid):
         """Read the real deals for this position and log realised P/L (covers server-side stop-outs)."""

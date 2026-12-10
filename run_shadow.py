@@ -601,6 +601,9 @@ def main():
           f" | risk/trade ${base.risk_per_trade_usd:g} | stops {base.min_stop_bps:g}-{base.max_stop_bps:g} bps | all agents start STOPPED (press Start)")
     if base.frozen_prompt_version and base.frozen_prompt_version != PROMPT_VERSION:
         print(f"[run] WARNING: prompt {PROMPT_VERSION} is NOT the frozen version {base.frozen_prompt_version}: results are not comparable")
+    print(f"[run] symbols ACTIVE: {list(symbols)} | INACTIVE (.env): {list(base.inactive_symbols) or '-'}")
+    if any(str(sy).upper().startswith("GOLD") for sy in symbols):
+        print("[run] WARNING: gold values in config.symbols (cost 3.0, stretch 8.0) and contract size 100 are PLACEHOLDERS, unverified")
     names = [x.strip() for x in a.agents.split(",")] if a.agents else None
     markets = {}                                # symbol -> dict(cfg, r, df, last, executors)
     for k, sym in enumerate(symbols):
@@ -644,6 +647,13 @@ def main():
     if a.live:
         print(f"live on {list(markets)}; Ctrl-C to stop and write the reports")
         last_report = time.time()
+        feed_errs = {sym: 0 for sym in markets}          # consecutive feed errors per symbol
+        try:
+            from data import mt5_session
+            mt5_session.ensure()                          # connect ONCE; the session stays open for the whole run
+            print(f"[mt5] connected: {mt5_session.account_text()}")
+        except Exception as e:
+            print(f"[mt5] initial connect failed ({e}); will retry in the loop")
         try:
             while True:
                 for _ in range(20):                      # poll MT5 every 20 s, but react to Start / Stop at once
@@ -655,8 +665,18 @@ def main():
                     try:
                         df = mt5_feed.from_mt5(WARMUP + 200, symbol=sym)
                     except Exception as e:
-                        print(f"[{sym}] feed error, retrying:", e)
+                        feed_errs[sym] += 1
+                        n = feed_errs[sym]
+                        if n == 1 or n % base.feed_error_print_every == 0:
+                            print(f"[{sym}] feed error (#{n} in a row), retrying:", e)
+                        time.sleep(base.feed_error_wait_s)
                         continue
+                    if feed_errs[sym]:
+                        print(f"[{sym}] feed recovered after {feed_errs[sym]} errors")
+                        feed_errs[sym] = 0
+                    for ex in m["executors"].values():       # retry any demo close that failed earlier
+                        try: ex.retry_pending()
+                        except Exception as e: print(f"[{sym}] retry_pending error: {e}")
                     for i in range(len(df)):
                         if df.index[i] > m["last"]:
                             try:

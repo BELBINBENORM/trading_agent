@@ -23,21 +23,21 @@ def _load_symbol_env():
 
 _load_symbol_env()
 
-# BTCUSD=active / GOLD=inactive in .env. An inactive symbol is not loaded at all (no feed, no agents, no LLM calls).
+# BTCUSD / GOLD default to active; set BTCUSD=inactive or GOLD=inactive in .env to switch one off. An inactive symbol is not loaded at all (no feed, no agents, no LLM calls).
 SYMBOL_ALIAS = {"BTCUSD": "BTCUSD#", "GOLD": "GOLD24-7.i#"}
 
 
 def _load_symbol_status():
     act, inact = [], []
     for env, sym in SYMBOL_ALIAS.items():
-        v = os.getenv(env, "active" if env == "BTCUSD" else "inactive").strip().lower()
+        v = os.getenv(env, "active").strip().lower()     # both symbols default to active; only .env BTCUSD= / GOLD= can switch one off
         (act if v == "active" else inact).append(sym)
     return tuple(act), tuple(inact)
 
 
 ACTIVE_SYMBOLS, INACTIVE_SYMBOLS = _load_symbol_status()
 
-PROMPT_VERSION = "p4.7"
+PROMPT_VERSION = "p4.8"
 
 
 def _load_agents_from_env():
@@ -95,7 +95,7 @@ class Config:
     llm_max_retries: int = 1               # failed requests count against free limits
     # HARD cap on HTTP requests per agent (per model client) in any rolling 60 s, retries included. The client waits
     # when the cap is reached. There is NO fixed minimum gap between two requests any more (0 = cap off).
-    max_requests_per_min: int = 10
+    max_requests_per_min: int = int(os.getenv("MAX_REQUESTS_PER_MIN", "10"))
     openrouter_rpm: int = 20
 
     # --- symbols traded at the same time in ONE process: (symbol, round-trip cost bps, EMA100 stretch trigger bps)
@@ -138,7 +138,7 @@ class Config:
     level_touch_bps: float = 5.0
     session_opens_utc: tuple = ("00:00", "07:00", "13:30")  # Asia, London, NY (approx)
     trigger_cooldown_min: int = 10         # min gap between ENTRY calls (reviews of open trades ignore it)
-    max_triggers_per_day: int = 120        # call budget per model and symbol (UTC day)
+    max_triggers_per_day: int = 400        # call budget per model and symbol (UTC day)
     # --- call rules (trigger_mode="move": first call + the model's own wake conditions + safety; "legacy" = old events) ---
     # move_* values below only feed the 10-minute move shown to the model as a fact; they no longer trigger calls
     trigger_mode: str = "move"
@@ -148,15 +148,17 @@ class Config:
     move_max_bps: float = 50.0             # threshold never goes above this, so a wild day or a bad bar cannot silence the model
     move_min_bps: float = 6.0              # ... and |move| >= this (about 2x the round-trip cost)
     move_rearm_frac: float = 0.6           # after firing, wait until |move| falls below 0.6 x threshold
-    max_calls_per_hour: int = 8            # entry-call cap per hour so the daily budget is not spent early
-    review_adverse_frac: float = 0.5       # re-ask the model when the trade is this share of the way to its stop
-    review_max_per_position: int = 3       # at most N re-asks per open trade
-    review_gap_min: int = 5                # min minutes between re-asks of the same trade
-    review_reserve_calls: int = 60         # extra daily calls that only reviews / closed_ calls of open trades may use
-    heartbeat_min: int = 30                # safety floor: call when nothing has woken the model for N minutes (0 = off)
+    max_calls_per_hour: int = 20           # entry-call cap per hour so the daily budget is not spent early
+    review_adverse_frac: float = 0.4       # re-ask the model when the trade is this share of the way to its stop
+    review_max_per_position: int = 6       # at most N re-asks per open trade
+    review_gap_min: int = 3                # min minutes between re-asks of the same trade
+    review_reserve_calls: int = 120        # extra daily calls that only reviews / closed_ calls of open trades may use
+    heartbeat_min: int = 10                # safety floor: call when nothing has woken the model for N minutes (0 = off)
     wake_gap_min: int = 0                  # min minutes between calls when the model's own wake condition fires (0 = none; the 10 requests/min cap still applies)
     wake_expire_min: int = 240             # wake conditions the model sets expire after this long
-    wake_max_conditions: int = 3
+    wake_max_conditions: int = 5
+    next_check_max_min: int = 15           # the model may ask to be called again in [next_check_min_min, next_check_max_min] minutes
+    next_check_min_min: int = 2            # (an after_minutes wake value is clamped to the same range)
     loss_history_n: int = 5                # up to N DISTINCT kinds of the model's own recent big losses are sent with every call; 0 = off
     loss_history_min_loss_bps: float = 10.0   # only trades that lost at least this much count (scratch exits of a few bps are noise)
     loss_history_max_per_pattern: int = 1     # a pattern = side + how it ended; repeats are counted, not listed again
@@ -218,6 +220,10 @@ class Config:
     variant_stops_bps: tuple = (40.0, 60.0)
 
     # --- demo execution (executor.py; DEMO accounts only; run_shadow.py --execute-demo) ---
+    close_retries: int = int(os.getenv("CLOSE_RETRIES", "3"))        # demo close attempts before close_error + pending retry
+    close_retry_gap_s: float = float(os.getenv("CLOSE_RETRY_GAP_S", "2"))
+    feed_error_print_every: int = int(os.getenv("FEED_ERROR_PRINT_EVERY", "10"))   # print the 1st feed error, then every Nth
+    feed_error_wait_s: float = float(os.getenv("FEED_ERROR_WAIT_S", "5"))          # extra wait after a feed error
     magic: int = 26120201                   # tags this bot's orders; only these are ever touched
     deviation_points: int = 100             # max slippage accepted on market orders
 
