@@ -47,15 +47,16 @@ def _dec(inv, side="long", px=90000.0):
 
 
 def test_stop_min_max_and_vol_floor():
+    C2 = replace(CFG, contract_size=1.0, risk_per_trade_usd=1e6)      # explicit: the $-risk cap must not narrow the stop in this test
     from risk import stop_bps_from, stop_source
     px = 90000.0
-    assert stop_bps_from(_dec(px * 0.9990), px, CFG) == CFG.min_stop_bps                       # 10 bps -> min
-    assert stop_source(_dec(px * 0.9990), px, CFG) == "clamp"
-    assert stop_bps_from(_dec(px * 0.99), px, CFG) == CFG.max_stop_bps                          # 100 bps -> max
+    assert stop_bps_from(_dec(px * 0.9990), px, C2) == CFG.min_stop_bps                       # 10 bps -> min
+    assert stop_source(_dec(px * 0.9990), px, C2) == "clamp"
+    assert stop_bps_from(_dec(px * 0.99), px, C2) == CFG.max_stop_bps                         # 100 bps -> max
     ctx = {"realized_vol_60m_bps": 64.0}                                                         # floor 0.75 x 64 = 48
-    assert stop_bps_from(_dec(px * 0.9955), px, CFG, ctx) == pytest.approx(48.0)
-    assert stop_source(_dec(px * 0.9955), px, CFG, ctx) == "vol_floor"
-    assert stop_source(_dec(px * 0.9950), px, CFG, {"realized_vol_60m_bps": 10.0}) == "model"   # 50 bps own stop
+    assert stop_bps_from(_dec(px * 0.9955), px, C2, ctx) == pytest.approx(48.0)
+    assert stop_source(_dec(px * 0.9955), px, C2, ctx) == "vol_floor"
+    assert stop_source(_dec(px * 0.9950), px, C2, {"realized_vol_60m_bps": 10.0}) == "model"   # 50 bps own stop
 
 
 def test_risk_based_lots_btc_ok_gold_skipped():
@@ -81,7 +82,7 @@ def test_gate_returns_lots_and_rejects_min_lot(tmp_path):
 
 def test_prompt_p45_rules_and_per_symbol_cost():
     import agent
-    assert PROMPT_VERSION == "p4.6"
+    assert PROMPT_VERSION == "p4.7"
     class C:                                                        # minimal client: captures the system prompt
         cfg = replace(CFG, round_trip_cost_bps=4.2)
         seen = ""

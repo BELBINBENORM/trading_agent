@@ -155,3 +155,39 @@ def test_gain_and_stop_bps_for_the_log():
     d = N(action="short", target_price=99.0, invalidation_price=100.5)
     assert ShadowRunner._gain_bps(d, 100.0) == pytest.approx(100.0) and ShadowRunner._stop_bps(d, 100.0) == pytest.approx(50.0)
     assert ShadowRunner._gain_bps(N(action="wait", target_price=None, invalidation_price=None), 100.0) is None
+
+
+# ---------------------------------------------------------------- backup API key + reward/risk gate
+def test_backup_key_only_on_daily_limit(monkeypatch):
+    import llm_client as lc
+    from dataclasses import replace
+    monkeypatch.setenv("BTCUSD#_GROQ_API_KEY", "k1")
+    monkeypatch.setenv("GOLD24-7.i#_GROQ_API_KEY", "k2")
+    monkeypatch.setenv("BTCUSD#_BACKUP_KEY_SYMBOLS", "GOLD24-7.i#")
+    c = lc.OpenAICompatClient(replace(CFG, symbol="BTCUSD#", provider="groq", model_id="m"))
+    assert c.keys == ["k1", "k2"]
+    seen = []
+    replies = [lc.LLMResult("", "m", 0, error="http_429", http_body="Rate limit reached ... on tokens per minute (TPM)"),
+               lc.LLMResult("", "m", 0, error="http_429", http_body="Rate limit reached ... on tokens per day (TPD)"),
+               lc.LLMResult("{}", "m", 0)]
+    def fake(s, u, t=0.0):
+        seen.append(c.key)
+        return replies.pop(0)
+    c._complete_once = fake
+    assert c.complete("s", "u").error == "http_429" and seen == ["k1"]          # per-minute limit: no switch
+    assert c.complete("s", "u").error is None and seen == ["k1", "k1", "k2"]    # daily limit: second key, same call
+
+
+def test_reward_risk_gate_blocks_tiny_target_with_wide_stop():
+    import risk
+    assert CFG.min_reward_risk == pytest.approx(0.4)
+    src = open(risk.__file__, encoding="utf8").read()
+    assert "reward_risk_too_low" in src and "gain_bps < cfg.min_reward_risk * sb" in src
+
+
+def test_wide_stop_is_narrowed_to_what_the_min_lot_can_carry():
+    import risk
+    from dataclasses import replace
+    c = replace(CFG, contract_size=1.0, risk_per_trade_usd=3.0, volume_min=0.01, max_stop_bps=60.0)
+    assert risk.usable_max_stop_bps(50775.0, c) < 59.5 and risk.lots_for(risk.usable_max_stop_bps(50775.0, c), 50775.0, c) == pytest.approx(0.01)
+    assert risk.usable_max_stop_bps(47900.0, c) == pytest.approx(60.0)       # cheaper BTC: the normal 60 bps cap applies

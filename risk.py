@@ -76,7 +76,15 @@ def _raw_stop_bps(decision, price, cfg):
 def stop_bps_from(decision: Decision, price: float, cfg=CFG, ctx=None) -> float:
     """stop = clamp(max(model stop, vol floor), min_stop, max_stop); vol floor = vol_stop_mult x 60-min realised vol"""
     floor = cfg.vol_stop_mult * float((ctx or {}).get("realized_vol_60m_bps") or 0.0)
-    return min(max(_raw_stop_bps(decision, price, cfg), floor, cfg.min_stop_bps), cfg.max_stop_bps)
+    return min(max(_raw_stop_bps(decision, price, cfg), floor, cfg.min_stop_bps), usable_max_stop_bps(price, cfg))
+
+
+def usable_max_stop_bps(price: float, cfg=CFG) -> float:
+    """widest stop (bps) that the smallest lot can still carry inside the per-trade risk budget, never above cfg.max_stop_bps.
+    A wider stop used to be rejected as min_lot_exceeds_risk (BTC at 50.8k: a 0.01 lot at 60 bps risks about $3.05 > $3);
+    now the gate narrows it to this value instead. Never below cfg.min_stop_bps."""
+    cap = cfg.risk_per_trade_usd / (cfg.volume_min * cfg.contract_size * price) * 1e4 * 0.995
+    return max(cfg.min_stop_bps, min(cfg.max_stop_bps, cap))
 
 
 def stop_source(decision: Decision, price: float, cfg=CFG, ctx=None) -> str:

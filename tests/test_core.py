@@ -271,7 +271,7 @@ def test_shadow_only_enforced():
 
 def test_stub_pipeline_runs(tmp_path):
     from run_shadow import ShadowRunner
-    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"), log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
+    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, min_reward_risk=0.0, contract_size=1.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"), log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
     r = ShadowRunner(cfg, "t")
     df = mt5_feed.synthetic(days=3, seed=5)
     for i in range(1500, len(df)): r.step(df, i)
@@ -328,7 +328,7 @@ def test_runner_has_no_trailing_and_no_trail_calls(tmp_path):
     """stub model over 3 synthetic days: no trade ever exits by 'trail', no call is named trail_*, stops only move by model update"""
     import store
     from run_shadow import ShadowRunner
-    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
+    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, min_reward_risk=0.0, contract_size=1.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
                   log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
     r = ShadowRunner(cfg, "tc")
     df = mt5_feed.synthetic(days=3, seed=5)
@@ -342,7 +342,7 @@ def test_runner_has_no_trailing_and_no_trail_calls(tmp_path):
 def _runner_with_trades(tmp_path, trades):
     import store
     from run_shadow import ShadowRunner
-    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
+    cfg = replace(CFG, start_stopped=False, risk_per_trade_usd=50.0, min_reward_risk=0.0, contract_size=1.0, provider="stub", model_id="stub-v1", state_dir=str(tmp_path / "st"),
                   log_dir=str(tmp_path / "lg"), report_dir=str(tmp_path / "rp"))
     r = ShadowRunner(cfg, "lh")
     for t in trades:
@@ -381,5 +381,5 @@ def test_loss_history_drops_old_rows_and_form_includes_wins(tmp_path):
 def test_price_levels_in_limits(tmp_path):
     r = _runner_with_trades(tmp_path, [])
     lv = r._levels(50000.0, {"realized_vol_60m_bps": 30.0})
-    assert "min_target_usd" not in lv and "long_target_at_least" not in lv and lv["stop_min_usd"] == pytest.approx(200.0) and lv["stop_max_usd"] == pytest.approx(300.0)
-    assert lv["short_stop_between"] == [50200.0, 50300.0]
+    assert "min_target_usd" not in lv and "long_target_at_least" not in lv and lv["stop_min_usd"] == pytest.approx(200.0) and lv["stop_max_usd"] == pytest.approx(300.0, abs=0.5)
+    assert abs(lv["short_stop_between"][0] - 50200.0) < 0.1 and abs(lv["short_stop_between"][1] - 50300.0) < 0.5

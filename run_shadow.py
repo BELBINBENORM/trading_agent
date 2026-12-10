@@ -30,6 +30,7 @@ from data import mt5_feed
 from journal import Journal
 from llm_client import make_client
 from report import build_report, write_report
+import risk
 from risk import DailyState, gate, stop_source
 from triggers import TriggerEngine
 
@@ -110,11 +111,12 @@ class ShadowRunner:
         """ready-made price distances so the model does not do the arithmetic (small models got target / stop distances wrong)"""
         c = self.cfg
         lo = max(c.min_stop_bps, c.vol_stop_mult * float(ctx.get("realized_vol_60m_bps") or 0.0))
-        lo = min(lo, c.max_stop_bps)
+        hi = risk.usable_max_stop_bps(px, c)             # what the smallest lot can carry inside the $ risk budget
+        lo = min(lo, hi)
         usd = lambda b: round(px * b / 1e4, 1)
-        return {"price": round(px, 2), "stop_min_usd": usd(lo), "stop_max_usd": usd(c.max_stop_bps),
-                "long_stop_between": [round(px - usd(c.max_stop_bps), 1), round(px - usd(lo), 1)],
-                "short_stop_between": [round(px + usd(lo), 1), round(px + usd(c.max_stop_bps), 1)]}
+        return {"price": round(px, 2), "stop_min_usd": usd(lo), "stop_max_usd": usd(hi),
+                "long_stop_between": [round(px - usd(hi), 1), round(px - usd(lo), 1)],
+                "short_stop_between": [round(px + usd(lo), 1), round(px + usd(hi), 1)]}
 
     def _closed_rows(self):
         """this agent's own closed trades on this stock (single trades file, survives restarts), oldest first, with
