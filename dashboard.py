@@ -6,9 +6,11 @@ One page for ALL symbols: candles have a symbol dropdown, everything else (score
 calls) is combined across symbols per model. Read-only: it never touches orders, books or risk state.
 """
 import glob
+import importlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,6 +90,17 @@ def _avg(trades, key):
 
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "index.html")
+
+
+def _stat_ns(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+_FILE_MTIME = _stat_ns(__file__)
+_FAILED_MTIME = 0
 
 
 def _clean(o):
@@ -309,6 +322,8 @@ class Hub:
         self._rep = {}
         self.prompt_version = PROMPT_VERSION
         self.started = started or time.time()
+        self._reload_lock = threading.Lock()
+        self._boot_id = str(time.time_ns())
 
     def add(self, symbol, agents, cfg, base_id, runner=None):
         self.views[symbol] = Dashboard(agents, cfg, base_id)
@@ -401,7 +416,8 @@ class Hub:
         views = {symbol: self.views[symbol]} if symbol in self.views else self.views      # global Stock dropdown
         out = dict(now=time.time(), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
                    trades=[], trades_hist=[], bars={}, prices={}, last_bar={}, days={}, started=self.started,
-                   prev_seconds=self._prev_seconds(), prompt_version=self.prompt_version, variant_cols=[list(x) for x in VARIANTS], versions=[], score_versions=sorted(sel),
+                   prev_seconds=self._prev_seconds(), prompt_version=self.prompt_version, ui_version=self._ui_version(),
+                   variant_cols=[list(x) for x in VARIANTS], versions=[], score_versions=sorted(sel),
                    controls={s: r.status() for s, r in self.runners.items()}, inactive=list(self.inactive))
         out["controls"].update({s: {"state": "inactive", "agents": {}, "open": 0, "cool_until": None, "pending": False}
                                 for s in self.inactive})
@@ -588,55 +604,96 @@ class Hub:
         out["versions"] = sorted(vs, key=lambda v: (v == "unknown", v))      # dropdown: every prompt version that has data
         return out
 
+    def _ui_version(self):
+        return f"{getattr(self, '_boot_id', '')}:{_FILE_MTIME}:{_stat_ns(WEB)}"
+
+    def _maybe_reload(self):
+        """Hot-reload dashboard.py when edited on disk without restarting the running shadow/live loop."""
+        global _FAILED_MTIME
+        cur = _stat_ns(__file__)
+        if not cur or cur == _FILE_MTIME or cur == _FAILED_MTIME:
+            return
+        lock = getattr(self, "_reload_lock", None)
+        if lock is None:
+            lock = self._reload_lock = threading.Lock()
+        with lock:
+            cur = _stat_ns(__file__)
+            if not cur or cur == _FILE_MTIME or cur == _FAILED_MTIME:
+                return
+            try:
+                mod = importlib.reload(sys.modules[__name__])
+            except Exception as e:
+                _FAILED_MTIME = cur
+                print(f"[dashboard] hot-reload failed (keeping previous code): {e}", flush=True)
+                return
+            self.__class__ = mod.Hub
+            for v in self.views.values():
+                v.__class__ = mod.Dashboard
+                v._cache.clear()
+            self._rep.clear()
+            self.prompt_version = mod.PROMPT_VERSION
+
+    def _http_get(self, req):
+        try:
+            path = req.path.split("?")[0]
+            if path == "/api/version":
+                body = json.dumps({"version": self._ui_version()}).encode()
+                kind = "application/json"
+            elif path == "/api/state":
+                from urllib.parse import parse_qs, urlparse
+                q = parse_qs(urlparse(req.path).query)
+                sym = (q.get("symbol") or [None])[0]
+                vers = [v for v in (q.get("versions") or [""])[0].split(",") if v] or None
+                body = json.dumps(_clean(self.state(sym, vers)), default=str, allow_nan=False).encode()
+                kind = "application/json"
+            elif path == "/api/gates":
+                body = json.dumps(_clean(self.gates_view()), default=str, allow_nan=False).encode()
+                kind = "application/json"
+            elif path in ("/", "/index.html"):
+                body, kind = open(WEB, "rb").read(), "text/html; charset=utf-8"
+            else:
+                return req.send_error(404)
+        except Exception as e:
+            return req.send_error(500, str(e)[:200])
+        req.send_response(200)
+        req.send_header("Content-Type", kind)
+        req.send_header("Cache-Control", "no-store")
+        req.end_headers()
+        try:
+            req.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass                                   # the browser tab closed / refreshed mid-response: nothing to report
+
+    def _http_post(self, req):
+        try:
+            path = req.path.split("?")[0]
+            if path not in ("/api/control", "/api/gates"):
+                return req.send_error(404)
+            n = int(req.headers.get("Content-Length") or 0)
+            body_req = json.loads(req.rfile.read(n) or b"{}")
+            if path == "/api/gates":
+                body = json.dumps(_clean(self.gates_op(body_req)), default=str, allow_nan=False).encode()
+            else:
+                body = json.dumps(self.control(body_req.get("symbol"), body_req.get("action"), body_req.get("agent"))).encode()
+        except Exception as e:
+            return req.send_error(500, str(e)[:200])
+        req.send_response(200)
+        req.send_header("Content-Type", "application/json")
+        req.send_header("Cache-Control", "no-store")
+        req.end_headers()
+        req.wfile.write(body)
+
     def start(self, port=8070):
         hub = self
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
-                try:
-                    path = self.path.split("?")[0]
-                    if path == "/api/state":
-                        from urllib.parse import parse_qs, urlparse
-                        q = parse_qs(urlparse(self.path).query)
-                        sym = (q.get("symbol") or [None])[0]
-                        vers = [v for v in (q.get("versions") or [""])[0].split(",") if v] or None
-                        body = json.dumps(_clean(hub.state(sym, vers)), default=str, allow_nan=False).encode()
-                        kind = "application/json"
-                    elif path == "/api/gates":
-                        body = json.dumps(_clean(hub.gates_view()), default=str, allow_nan=False).encode()
-                        kind = "application/json"
-                    elif path in ("/", "/index.html"):
-                        body, kind = open(WEB, "rb").read(), "text/html; charset=utf-8"
-                    else:
-                        return self.send_error(404)
-                except Exception as e:
-                    return self.send_error(500, str(e)[:200])
-                self.send_response(200)
-                self.send_header("Content-Type", kind)
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                try:
-                    self.wfile.write(body)
-                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-                    pass                                   # the browser tab closed / refreshed mid-response: nothing to report
+                hub._maybe_reload()
+                hub._http_get(self)
 
             def do_POST(self):
-                try:
-                    path = self.path.split("?")[0]
-                    if path not in ("/api/control", "/api/gates"):
-                        return self.send_error(404)
-                    n = int(self.headers.get("Content-Length") or 0)
-                    req = json.loads(self.rfile.read(n) or b"{}")
-                    if path == "/api/gates":
-                        body = json.dumps(_clean(hub.gates_op(req)), default=str, allow_nan=False).encode()
-                    else:
-                        body = json.dumps(hub.control(req.get("symbol"), req.get("action"), req.get("agent"))).encode()
-                except Exception as e:
-                    return self.send_error(500, str(e)[:200])
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+                hub._maybe_reload()
+                hub._http_post(self)
 
             def log_message(self, *a):
                 pass

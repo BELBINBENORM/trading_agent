@@ -177,3 +177,26 @@ def test_score_adds_up_the_ticked_prompt_versions(tmp_path):
     both = h.state(None, [cur, "p0.0"])["agents"][0]
     assert both["score"]["agent"]["n_trades_all"] == len(r.agent_book.trades) and both["score_by"][cfg.symbol]["runs"] == 1
     assert h.state(None, ["__all__"])["agents"][0]["score"]["total"] == a["score"]["total"]
+
+
+def test_dashboard_ui_version_tracks_web_and_api(tmp_path, monkeypatch):
+    import urllib.request
+    import dashboard
+    h, _m, _cfg, _ = _hub(tmp_path, agents=(("a", "stub", "x"),))
+    f = tmp_path / "index.html"
+    f.write_text("<h1>v1</h1>", encoding="utf-8")
+    monkeypatch.setattr(dashboard, "WEB", str(f))
+    srv = h.start(port=0)
+    try:
+        port = srv.server_address[1]
+        v1 = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version").read())["version"]
+        st1 = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").read())
+        assert st1["ui_version"] == v1
+        assert urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode() == "<h1>v1</h1>"
+        import time, os
+        os.utime(f, ns=(time.time_ns() + 1_000_000_000, time.time_ns() + 1_000_000_000))
+        v2 = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version").read())["version"]
+        assert v2 != v1
+    finally:
+        srv.shutdown()
+        srv.server_close()
