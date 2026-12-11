@@ -471,11 +471,16 @@ class MultiShadowRunner:
             self.agents[name] = ShadowRunner(c, self.base_id, executor=ex, agent_name=name)
 
     # ---- dashboard Start / Stop for this symbol (the HTTP thread only sets a flag; the main thread acts on it)
-    def request(self, action):
+    def request(self, action, agent=None):
+        """action start | stop for every agent of this symbol, or only for `agent` (the per-model On / Off button)"""
         if action not in ("start", "stop"):
-            return
-        for r in self.agents.values():
-            r._cmd = action
+            return False
+        if agent is not None and agent not in self.agents:
+            return False
+        for n, r in self.agents.items():
+            if agent is None or n == agent:
+                r._cmd = action
+        return True
 
     def handle_commands(self, df):
         for name, r in self.agents.items():

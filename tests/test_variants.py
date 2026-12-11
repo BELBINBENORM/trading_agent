@@ -16,7 +16,8 @@ def test_variants_mirror_agent_decisions_and_closed_calls(tmp_path):
     rep, (jp, mp) = r.finish()
     agent = {t["id"]: t for t in r.agent_book.trades}
     assert agent, "stub run should produce agent trades"
-    keys = {"agent_stop40", "agent_stop60", "trlate20", "trlate30", "trbe15", "trhalftgt", "trstopscaled"}
+    keys = {f"agent_stop{int(b)}" for b in CFG.variant_stops_bps} | {k for k, *_ in CFG.trail_variants}     # every variant in config
+    assert len(keys) == 17 and {"agent_stop40", "agent_stop60", "trlate20", "trlate30", "trbe15", "trhalftgt", "trstopscaled"} <= keys
     assert set(r.variant_books) == keys and set(rep["agent_stop_variants"]) == keys
     for k in keys:
         vt = r.variant_books[k].trades
@@ -28,7 +29,7 @@ def test_variants_mirror_agent_decisions_and_closed_calls(tmp_path):
             assert {"mfe_bps", "mae_bps", "peak_ts", "exit_reason"} <= set(t)
     assert all(t["exit_reason"] in ("stop", "target", "horizon", "agent_close", "trail") for k in keys for t in r.variant_books[k].trades)
     assert all(t["exit_reason"] != "trail" for t in r.agent_book.trades)          # the real book never trails
-    assert all(t["exit_reason"] != "trail" for k in ("agent_stop40", "agent_stop60") for t in r.variant_books[k].trades)
+    assert all(t["exit_reason"] != "trail" for k in keys if k.startswith("agent_stop") for t in r.variant_books[k].trades)
     assert "agent_stop40" not in rep["beats_baseline_point_est"]    # variants never affect the verdict
     assert "Same agent decisions, different stops" in open(mp, encoding="utf-8").read()
     # variant trades are in the baseline trades file (single file, section_id on every row)

@@ -165,7 +165,7 @@ class Config:
     review_max_per_position: int = 6       # at most N re-asks per open trade
     review_gap_min: int = 3                # min minutes between re-asks of the same trade
     review_reserve_calls: int = 120        # extra daily calls that only reviews / closed_ calls of open trades may use
-    heartbeat_min: int = 10                # safety floor: call when nothing has woken the model for N minutes (0 = off)
+    heartbeat_min: int = int(os.getenv("HEARTBEAT_MIN", "30"))   # safety call: call when nothing has woken the model for N minutes (0 = off)
     wake_gap_min: int = 0                  # min minutes between calls when the model's own wake condition fires (0 = none; the 10 requests/min cap still applies)
     wake_expire_min: int = 240             # wake conditions the model sets expire after this long
     wake_max_conditions: int = 5
@@ -215,7 +215,7 @@ class Config:
     reentry_thesis_words: tuple = ("chang", "now ", "since", "new ", "broke", "reclaim", "after", "because", "instead")
 
     # --- shadow-only trailing variants (NEVER used by the real book, which keeps the agent's fixed stop). Each replays the SAME
-    # agent trades with the agent's own stop plus one trailing rule. PRE-REGISTERED: do not add, remove or retune after results are seen.
+    # agent trades with the agent's own stop plus one trailing rule. PRE-REGISTERED: do not retune after results are seen (the 2026-12-11 additions were made after results, see below).
     # (key, mode, start, lock)   peak = best bar high/low vs entry in bps; a locked stop only tightens and acts from the next bar
     #   peak         : once peak >= start bps, stop = entry +/- lock x peak
     #   breakeven    : once peak >= start bps, stop = entry +/- (round-trip cost + trail_be_margin_bps), no further trailing
@@ -225,11 +225,19 @@ class Config:
                              ("trlate30", "peak", 30.0, 0.60),
                              ("trbe15", "breakeven", 15.0, 0.0),
                              ("trhalftgt", "half_target", 0.5, 0.50),
-                             ("trstopscaled", "stop_scaled", 0.5, 0.50))
+                             ("trstopscaled", "stop_scaled", 0.5, 0.50),
+                             # added 2026-12-11 (after first results, so treat the best of 17 as a candidate, not a finding):
+                             ("trlate15", "peak", 15.0, 0.40),
+                             ("trlate40", "peak", 40.0, 0.70),
+                             ("trbe10", "breakeven", 10.0, 0.0),
+                             ("trbe25", "breakeven", 25.0, 0.0),
+                             ("trhalftgt75", "half_target", 0.75, 0.60),
+                             ("trstop33", "stop_scaled", 0.33, 0.40),
+                             ("trstop100", "stop_scaled", 1.0, 0.60))
     trail_be_margin_bps: float = 1.0       # breakeven mode locks cost + this many bps
 
     # --- shadow-only A/B: the SAME agent decisions replayed with fixed wider stops (report only) ---
-    variant_stops_bps: tuple = (40.0, 60.0)
+    variant_stops_bps: tuple = (30.0, 40.0, 50.0, 60.0, 80.0)     # 30 / 50 / 80 added 2026-12-11
 
     # --- demo execution (executor.py; DEMO accounts only; run_shadow.py --execute-demo) ---
     close_retries: int = int(os.getenv("CLOSE_RETRIES", "3"))        # demo close attempts before close_error + pending retry

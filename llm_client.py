@@ -135,9 +135,10 @@ def build_keys(cfg: Config, o: dict, suffix: str, acct_suffix: str = "") -> list
     else:
         others = sorted((p for p in found if p not in order), key=lambda p: (len(p), p))
     out, seen = [], set()
+    skip = {x.strip() for x in os.getenv("KEY_IGNORE", "").split(",") if x.strip()}      # e.g. KEY_IGNORE=GEMINI_API_KEY: leave that key out of every pool
     for p in order + others + [""]:
         v = found.get(p) if p else os.getenv(suffix, "").strip()
-        if not v:
+        if not v or (f"{p}_{suffix}" if p else suffix) in skip:
             continue
         acct = ""
         if acct_suffix:
@@ -162,6 +163,7 @@ class KeyPool:
         with cls._shared_lock:
             if sig not in cls._shared:
                 cls._shared[sig] = cls(keys, cfg)
+                print(f"[keys] {provider}: {len(keys)} key(s) in the pool: " + (", ".join(k.label for k in keys) or "none"), flush=True)
             return cls._shared[sig]
 
     def __init__(self, keys: list, cfg: Config = CFG):

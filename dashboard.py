@@ -19,13 +19,28 @@ import pandas as pd
 import store
 from baselines import BASELINES
 
-from config import PROMPT_VERSION
+from config import CFG, PROMPT_VERSION
 from report import _verdict, day_block_bootstrap, non_overlapping
 
-# Variants view: key in the baseline-trades file / variant books -> column label ("none" = the agent's real trades)
-VARIANTS = (("none", "Agent stop"), ("agent_stop40", "stop40"), ("agent_stop60", "stop60"),
-            ("trlate20", "trail late20"), ("trlate30", "trail late30"), ("trbe15", "breakeven 15"),
-            ("trhalftgt", "trail half-target"), ("trstopscaled", "trail stop-scaled"))
+# Variants view: key in the baseline-trades file / variant books -> (label, group). "none" = the agent's real trades (the default).
+# Built from config, so a variant added there shows up here without touching this file.
+_TR_GROUP = {"breakeven": "Breakeven", "peak": "Peak trail", "half_target": "Half-target trail", "stop_scaled": "Stop-scaled trail"}
+
+
+def _variant_table():
+    """columns in display order: default, fixed stops, then trailing rules grouped by kind (each group by its start value)"""
+    cols = [("none", "Agent stop", "Default")]
+    for b in sorted(CFG.variant_stops_bps):
+        cols.append((f"agent_stop{int(b)}", f"{b:g}", "Fixed stop (bps)"))
+    order = list(_TR_GROUP)
+    for key, mode, start, lock in sorted(CFG.trail_variants, key=lambda x: (order.index(x[1]) if x[1] in order else 99, x[2])):
+        lbl = {"peak": f"≥{start:g} lock {lock:.0%}", "breakeven": f"at {start:g}",
+               "half_target": f"{start:.0%} of target", "stop_scaled": f"{start:g}×stop"}.get(mode, key)
+        cols.append((key, lbl, _TR_GROUP.get(mode, mode)))
+    return tuple(cols)
+
+
+VARIANTS = _variant_table()
 
 
 def _usd(net_bps, entry, cfg, lots=None):
@@ -43,6 +58,26 @@ def _inv(entry, cfg, lots=None):
 def _variant_cell(trades):
     v = [t["net_bps"] for t in trades]
     return {"n": len(v), "total": sum(v), "mean": (sum(v) / len(v)) if v else None}
+
+
+def _excursion(trades, key):
+    """(sum, count) of the trades that carry key (mfe_bps / mae_bps): lets the page combine stocks and versions exactly"""
+    v = [t[key] for t in trades if t.get(key) is not None]
+    return [sum(v), len(v)]
+
+
+def variants_by_version(buckets):
+    """buckets: {version: {variant key: [trade rows]}} (key "none" = the agent's own stop) -> {version: cell, "__all__": cell}.
+    One stock; the page adds the stocks up. Every cell: {key: {n, total, mean}, "mfe": [sum, n], "mae": [sum, n]}."""
+    out, allb = {}, {}
+    for ver, b in buckets.items():
+        for k, rows in b.items():
+            allb.setdefault(k, []).extend(rows)
+    for ver, b in list(buckets.items()) + [("__all__", allb)]:
+        cell = {key: _variant_cell(b.get(key, [])) for key, _l, _g in VARIANTS}
+        cell["mfe"], cell["mae"] = _excursion(b.get("none", []), "mfe_bps"), _excursion(b.get("none", []), "mae_bps")
+        out[ver] = cell
+    return out
 
 
 def _avg(trades, key):
@@ -144,7 +179,14 @@ def _merge_calls(parts):
     stamped = [p for p in parts if p["last_called"] or p["last_bar"]]
     last = max(stamped, key=lambda p: (p["last_called"] or 0, p["last_bar"] or 0), default=None)
     errs = [p for p in parts if p["last_error"]]
+    gw, ew = {}, {}
+    for p in parts:
+        for k, v in p.get("gate_why", {}).items():
+            gw[k] = gw.get(k, 0) + v
+        for k, v in p.get("err_why", {}).items():
+            ew[k] = ew.get(k, 0) + v
     return dict(calls=sum(p["calls"] for p in parts), failed=sum(p["failed"] for p in parts), acts=acts,
+                gate_why=gw, err_why=ew,
                 gate_rejected=sum(p["gate_rejected"] for p in parts),
                 avg_latency=(sum(a * n for a, n in lat) / tot) if tot else None,
                 last_called=last["last_called"] if last else None, last_bar=last["last_bar"] if last else None,
@@ -224,7 +266,15 @@ class Dashboard:
         lat = [r["latency_s"] for r in rows if r.get("latency_s") is not None]
         errs = [r for r in rows if r.get("llm_error") or r.get("parse_error")]
         stamped = [r["called_at"] for r in rows if r.get("called_at")]
+        gate_why, err_why = {}, {}
+        for r in rows:
+            if r.get("gate_approved") is False and r.get("gate_reason"):
+                gate_why[str(r["gate_reason"])[:40]] = gate_why.get(str(r["gate_reason"])[:40], 0) + 1
+            e = r.get("llm_error") or r.get("parse_error")
+            if e:
+                err_why[str(e)[:40]] = err_why.get(str(e)[:40], 0) + 1
         return dict(calls=len(rows), failed=sum(not r.get("valid_json", True) for r in rows), acts=acts,
+                    gate_why=gate_why, err_why=err_why,
                     gate_rejected=sum(r.get("gate_approved") is False for r in rows),
                     avg_latency=(sum(lat) / len(lat)) if lat else None,
                     last_called=_ep(max(stamped)) if stamped else None,
@@ -264,14 +314,22 @@ class Hub:
         if runner is not None:
             self.runners[symbol] = runner
 
-    def control(self, symbol, action):
+    def control(self, symbol, action, agent=None):
+        """Start / Stop for one symbol (all its models), or - with `agent` - for one model only (the On / Off button).
+        agent given and symbol empty: that model on every active symbol."""
+        if action not in ("start", "stop"):
+            return {"ok": False, "error": "unknown action"}
         if symbol in self.inactive:
             return {"ok": False, "error": f"{symbol} is inactive (set BTCUSD / GOLD in .env)"}
-        r = self.runners.get(symbol)
-        if r is None or action not in ("start", "stop"):
-            return {"ok": False, "error": "unknown symbol or action"}
-        r.request(action)
-        return {"ok": True, "status": r.status()}
+        if symbol:
+            targets = [symbol] if symbol in self.runners else []
+        else:
+            targets = [s for s in self.runners if s not in self.inactive] if agent else []
+        done = [s for s in targets if self.runners[s].request(action, agent) is not False]
+        if not done:
+            return {"ok": False, "error": "unknown symbol, model or action"}
+        st = {s: self.runners[s].status() for s in done}
+        return {"ok": True, "status": st[symbol] if symbol else st}      # one symbol: its status (as before); all symbols: by symbol
 
     def _prev_seconds(self):
         return sum(int(r.get("seconds") or 0) for r in read_rows(os.path.join(self.log_dir, "runs.jsonl"))
@@ -290,7 +348,7 @@ class Hub:
         views = {symbol: self.views[symbol]} if symbol in self.views else self.views      # global Stock dropdown
         out = dict(now=time.time(), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
                    trades=[], trades_hist=[], bars={}, prices={}, last_bar={}, days={}, started=self.started,
-                   prev_seconds=self._prev_seconds(), prompt_version=self.prompt_version, variant_cols=[list(x) for x in VARIANTS],
+                   prev_seconds=self._prev_seconds(), prompt_version=self.prompt_version, variant_cols=[list(x) for x in VARIANTS], versions=[],
                    controls={s: r.status() for s, r in self.runners.items()}, inactive=list(self.inactive))
         out["controls"].update({s: {"state": "inactive", "agents": {}, "open": 0, "cool_until": None, "pending": False}
                                 for s in self.inactive})
@@ -400,15 +458,21 @@ class Hub:
             tot_ver = sum(t["net_bps"] for x in ver_tr.values() for t in x)
             parts = [v.calls(name, r.section_id, r.cfg.model_id, out["days"].get(s, "")) for s, v, r in runners]
             calls = {k: _merge_calls([p_[k] for p_ in parts]) for k in ("cur", "all", "today")}
-            variants = {}
+            variants_v = {}                                  # {version: {stock: cell}}; "__all__" = every version
             for s_, v_, r_ in runners:
-                cell = {"none": _variant_cell(all_tr[s_])}
-                for key, _lbl in VARIANTS[1:]:
-                    hist = [t for p in past[s_] for t in p["base"].get(key, [])]
-                    cur = list(r_.variant_books[key].trades) if key in getattr(r_, "variant_books", {}) else []
-                    cell[key] = _variant_cell(hist + cur)
-                cell["avg_mfe_bps"], cell["avg_mae_bps"] = _avg(all_tr[s_], "mfe_bps"), _avg(all_tr[s_], "mae_bps")
-                variants[s_] = cell
+                bk = {}
+                for p in past[s_]:
+                    b = bk.setdefault(p.get("version") or "unknown", {})
+                    b.setdefault("none", []).extend(p["trades"])
+                    for key, _l, _g in VARIANTS[1:]:
+                        b.setdefault(key, []).extend(p["base"].get(key, []))
+                b = bk.setdefault(self.prompt_version, {})      # the current run is written with the current prompt version
+                b.setdefault("none", []).extend(cur_tr[s_])
+                for key, _l, _g in VARIANTS[1:]:
+                    vb = getattr(r_, "variant_books", {}).get(key)
+                    b.setdefault(key, []).extend(list(vb.trades) if vb is not None else [])
+                for ver, cell in variants_by_version(bk).items():
+                    variants_v.setdefault(ver, {})[s_] = cell
             quiet = []
             for s, v, r in runners:
                 st = dict(getattr(r.trig, "status", {}) or {})
@@ -437,8 +501,10 @@ class Hub:
                 pnl_history=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for s in past for p in past[s] for t in p["trades"]],
                                    key=lambda z: z[0]),
                 calls=calls, calls_by={runners[k][0]: parts[k] for k in range(len(runners))},
-                report_by=rep_by, overall_by=all_by, version_by=ver_by, quiet=quiet, variants=variants))
+                report_by=rep_by, overall_by=all_by, version_by=ver_by, quiet=quiet, variants_v=variants_v))
         out["trades_hist"] = sorted(out["trades_hist"], key=lambda z: -z["exit_ts"])[:1000]
+        vs = {v for a in out["agents"] for v in a["variants_v"] if v != "__all__"}
+        out["versions"] = sorted(vs, key=lambda v: (v == "unknown", v))      # dropdown: every prompt version that has data
         return out
 
     def start(self, port=8070):
@@ -474,7 +540,7 @@ class Hub:
                         return self.send_error(404)
                     n = int(self.headers.get("Content-Length") or 0)
                     req = json.loads(self.rfile.read(n) or b"{}")
-                    body = json.dumps(hub.control(req.get("symbol"), req.get("action"))).encode()
+                    body = json.dumps(hub.control(req.get("symbol"), req.get("action"), req.get("agent"))).encode()
                 except Exception as e:
                     return self.send_error(500, str(e)[:200])
                 self.send_response(200)
