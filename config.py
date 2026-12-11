@@ -107,6 +107,7 @@ class Config:
     key_long_retry_after_s: float = float(os.getenv("KEY_LONG_RETRY_AFTER_S", "600"))   # Retry-After above this replaces the reset time
     key_short_retry_after_s: float = float(os.getenv("KEY_SHORT_RETRY_AFTER_S", "120"))  # below this a 429 is per-minute: no rotation
     key_primary_retry_s: float = float(os.getenv("KEY_PRIMARY_RETRY_S", "1800"))        # primary key is tried again this often
+    key_busy_cool_s: float = float(os.getenv("KEY_BUSY_COOL_S", "60"))                  # 503 (model overloaded): this key rests this long, the next key is tried at once
     key_stats_window_s: float = float(os.getenv("KEY_STATS_WINDOW_S", "3600"))          # dashboard "last hour"
 
     # --- symbols traded at the same time in ONE process: (symbol, round-trip cost bps, EMA100 stretch trigger bps)

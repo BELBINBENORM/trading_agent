@@ -218,6 +218,8 @@ def _classify(res: "LLMResult", cfg: Config, pool: KeyPool, now: float):
     """-> (kind, cooling seconds). kind: 'auth' (401/403), 'quota' (daily / quota 429), 'minute' (short 429), or None"""
     if res.error in ("http_401", "http_403"):
         return "auth", cfg.key_auth_cool_s
+    if res.error == "http_503":
+        return "busy", cfg.key_busy_cool_s
     if res.error != "http_429":
         return None, 0.0
     ra = res.retry_after_s
@@ -257,12 +259,14 @@ class PooledMixin:
             fresh = pool.cool(i, now, now + secs, f"{res.error} ({kind})")
             j = pool.pick(now)
             if j is None:
-                if kind != "minute":
+                if kind not in ("minute", "busy"):
                     res = LLMResult("", mid, res.latency_s, error="all_keys_exhausted", retry_after_s=pool.ready_in(now))
             else:
-                if fresh and kind != "minute":
+                if fresh and kind not in ("minute", "busy"):
                     why = "rejected (" + res.error + ")" if kind == "auth" else "quota used up"
                     print(f"[{self.cfg.symbol}/{mid}] key {i + 1} {why} -> using key {j + 1} ({pool.keys[j].label})", flush=True)
+                elif fresh and kind == "busy":
+                    print(f"[{self.cfg.symbol}/{mid}] key {i + 1} got 503 -> trying key {j + 1} ({pool.keys[j].label})", flush=True)
                 res, i = self._attempt(once, j), j
                 kind2, secs2 = _classify(res, cfg, pool, time.time())
                 if kind2 in ("auth", "quota"):               # the spare is dead too: it sleeps, no third attempt
