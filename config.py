@@ -196,6 +196,12 @@ class Config:
     vol_stop_mult: float = 0.75            # stop floor = this x 60-minute realised vol (bps); the gate never goes below it (<= max_stop)
     max_open_positions: int = 3
     max_hold_min: int = 120
+    # --- NEW per-model gates (dashboard > model popup). ALL OFF by default: nothing changes until a value is set.
+    min_confidence: float = 0.0            # reject a new trade whose confidence is below this (0 = off)
+    max_trades_per_day: int = 0            # max NEW entries per UTC day for one model + symbol (0 = off)
+    min_close_hold_min: int = 0            # a model-initiated close is ignored until the trade is this many minutes old (0 = off)
+    max_stale_bps: float = 0.0             # cancel an entry whose fill is more than this many bps from the price at the call (0 = off)
+    session_hours_utc: str = ""            # entries only in these UTC hours, e.g. "11-15" or "3-7,11-15" (empty = all day)
     min_horizon_min: int = 15
     daily_loss_limit_bps: float = 150.0     # sum of stops must stay under this
     cooldown_after_losses: int = 3

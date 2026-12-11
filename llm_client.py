@@ -127,17 +127,22 @@ def build_keys(cfg: Config, o: dict, suffix: str, acct_suffix: str = "") -> list
         if name.endswith("_" + suffix) and val.strip():
             p = name[:-len(suffix) - 1]
             if p.isdigit() or "#" in p or p in known:          # only symbol prefixes: no AZURE_OPENAI_API_KEY leaking in
-                found[p] = val.strip()
+                found[p.casefold()] = (p, val.strip())         # Windows upper-cases env names (GOLD24-7.i# -> GOLD24-7.I#): match case-insensitively
     order = [own, sym]
     bk = os.getenv(f"{own}_BACKUP_KEY_SYMBOLS") or os.getenv(f"{sym}_BACKUP_KEY_SYMBOLS", "")
     if bk.strip():                                             # optional: orders / limits the backups
         others = [q for x in bk.split(",") if x.strip() for q in (SYMBOL_KEY_PREFIX.get(x.strip(), x.strip()), x.strip())]
     else:
-        others = sorted((p for p in found if p not in order), key=lambda p: (len(p), p))
+        ofold = {x.casefold() for x in order}
+        others = sorted((v[0] for k, v in found.items() if k not in ofold), key=lambda p: (len(p), p))
     out, seen = [], set()
     skip = {x.strip() for x in os.getenv("KEY_IGNORE", "").split(",") if x.strip()}      # e.g. KEY_IGNORE=GEMINI_API_KEY: leave that key out of every pool
     for p in order + others + [""]:
-        v = found.get(p) if p else os.getenv(suffix, "").strip()
+        if p:
+            hit = found.get(p.casefold())
+            v, p = (hit[1], hit[0]) if hit else (None, p)
+        else:
+            v = os.getenv(suffix, "").strip()
         if not v or (f"{p}_{suffix}" if p else suffix) in skip:
             continue
         acct = ""

@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 import baselines as bl
+import gates
 import shadow_scorer as sc
 from agent import decide
 import store
@@ -42,10 +43,15 @@ class Book:
     """Open positions + closed trades for one strategy."""
     def __init__(self):
         self.open, self.trades = [], []
+        self.stale_bps, self.cancelled = 0.0, []      # stale-signal gate: an entry that fills this far from the call price is cancelled (0 = off)
 
     def advance(self, ts, bar):
         still = []
         for p in self.open:
+            if p["entry_px"] is None and self.stale_bps and p.get("decision_px"):
+                if abs(float(bar["open"]) / p["decision_px"] - 1) * 1e4 > self.stale_bps:
+                    self.cancelled.append(p)           # never filled: no trade, no cost
+                    continue
             t = sc.advance(p, ts, bar)
             if t:
                 self.trades.append(t)
@@ -58,8 +64,12 @@ class Book:
 class ShadowRunner:
     def __init__(self, cfg=CFG, run_id=None, client=None, executor=None, agent_name=None):
         assert cfg.shadow_only, "Phase 1 is shadow only"
+        self.base_cfg = cfg                          # config.py values = the "default" gate version
+        self.gates = gates.GateStore(cfg.state_dir, agent_name or "single", cfg)
+        cfg = gates.apply(cfg, self.gates.values())   # the saved (active) gate version of this model
         self.cfg = cfg
         self.agent_name = agent_name
+        self._open_ver = {}                          # trade id -> gate version it was opened under
         base = run_id or time.strftime("%Y%m%d_%H%M%S")
         self.section_id = base                       # the run: written into every row of every file
         self.agent = agent_name or "single"
@@ -86,6 +96,26 @@ class ShadowRunner:
         self.health = Health(cfg)
         self.rng = np.random.default_rng(cfg.shadow_seed)
         self.decisions, self.pid, self.meta = [], 0, {"model_id": cfg.model_id, "prompt_version": PROMPT_VERSION}
+        if not self.enabled:
+            self.mode = "stopped"
+        self._push_cfg()
+
+    # ------------------------------------------------------------------ per-model gates (dashboard popup)
+    @property
+    def enabled(self):
+        return self.gates.enabled
+
+    def _push_cfg(self):
+        """hand the current cfg to every part that reads gate values (takes effect from the next bar)"""
+        self.state.cfg = self.trig.cfg = self.cfg
+        for b in (self.agent_book, *self.variant_books.values()):
+            b.stale_bps = self.cfg.max_stale_bps
+
+    def reload_gates(self):
+        """re-read the gate file (written by the dashboard) and use the active version"""
+        self.gates.load()
+        self.cfg = gates.apply(self.base_cfg, self.gates.values())
+        self._push_cfg()
 
     # ------------------------------------------------------------------ helpers for step()
     def _path(self, df, i, p):
@@ -107,6 +137,8 @@ class ShadowRunner:
         blk = risk.entry_blocker(self.agent_book.open, self.state, ts, c, ctx) if ts is not None else None
         out = {"allowed": blk is None, "min_stop_bps": round(lo, 1), "max_stop_bps": round(hi, 1),
                "min_target_bps": round(max(c.min_target_bps, c.min_reward_risk * lo), 1)}
+        if c.min_confidence:
+            out["min_confidence"] = c.min_confidence
         if blk:
             out["blocked_by"] = blk[1]
         return out
@@ -209,6 +241,8 @@ class ShadowRunner:
             src = stop_source(d2, px, self.cfg, ctx)          # model | vol_floor | clamp
             pos["stop_src"] = src
             self.agent_book.open.append(pos)
+            self.state.record_entry(ts)                  # counts toward max_trades_per_day
+            self._open_ver[pos["id"]] = self.gates.active_id
             for k, vb in self.variant_books.items():     # shadow-only mirrors: the same trade with a fixed stop
                 vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, px, self.variant_stops.get(k, sb),
                                                self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
@@ -222,6 +256,10 @@ class ShadowRunner:
             return
         for p in self.agent_book.open:
             if p["id"] != d2.position_id:
+                continue
+            if d2.action == "close" and self.cfg.min_close_hold_min and (p.get("age_min") or 0) < self.cfg.min_close_hold_min:
+                self._log_review(p, ts, "hold", f"model close ignored by code: trade is {(p.get('age_min') or 0):.0f} min old, minimum {self.cfg.min_close_hold_min} min")
+                p["reviewed"], p["next_check_at"] = True, None
                 continue
             self._log_review(p, ts, d2.action, d2.thesis)
             p["reviewed"] = True
@@ -286,6 +324,8 @@ class ShadowRunner:
             self.mode = "stopping"                   # open trades: ask the model how to end them
             self._stop_call(df, i)
         elif cmd == "start":
+            if not self.enabled:
+                return                               # LLM disabled in the dashboard: never starts until enabled again
             if self.mode == "stopping":
                 self.mode = "running"                # stop cancelled
             elif self.mode == "stopped":
@@ -339,7 +379,7 @@ class ShadowRunner:
                                    **{k: v for k, v in meta.items() if plan.valid_json is False or k not in DIAG},
                                    "health_fails": self.health.fails, "retry_note": retry_note, "key_slot": meta.get("key_slot"),
                                    "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"],
-                                   "call_price": ctx["price"], "gain_bps": self._gain_bps(prim, ctx["price"]),
+                                   "risk_version": self.gates.active_id, "call_price": ctx["price"], "gain_bps": self._gain_bps(prim, ctx["price"]),
                                    "stop_bps_requested": self._stop_bps(prim, ctx["price"])})
         self.decisions.append({"action": act, "valid_json": plan.valid_json, "latency_s": meta["latency_s"],
                                "gate_reason": pr[2] if act in ("long", "short") else None})
@@ -410,6 +450,7 @@ class ShadowRunner:
         ts, bar = df.index[i], df.iloc[i]
         # 1) settle positions using this bar (fills pending entries at its open)
         for t in self.agent_book.advance(ts, bar):
+            t["risk_version"] = self._open_ver.pop(t["id"], self.gates.active_id)
             self.state.record_trade(t["net_bps"], ts, t["side"], t["exit_reason"])
             self.journal.log_trade(t)
             if self.executor:
@@ -417,6 +458,17 @@ class ShadowRunner:
             if t["exit_reason"] != "agent_close":        # closed by code (stop / target / time): the model is called at once
                 self.closed_pending.append(t)
                 self.trig.wake[:] = [w for w in self.trig.wake if w.get("trade") != t["id"]]
+        for p in self.agent_book.cancelled:           # stale-signal gate: the entry never filled
+            self._open_ver.pop(p["id"], None)
+            print(f"[{self.agent}/{self.cfg.symbol}] entry {p['id']} cancelled: price moved more than {self.cfg.max_stale_bps:g} bps since the call", flush=True)
+            if self.executor:
+                try:
+                    self.executor.settle(p["id"], "stale_cancel")
+                except Exception as e:
+                    print(f"[{self.agent}] stale cancel on MT5 failed: {type(e).__name__}: {e}", flush=True)
+        self.agent_book.cancelled.clear()
+        for vb in self.variant_books.values():
+            vb.cancelled.clear()
         for k, b in self.base_books.items():
             for t in b.advance(ts, bar):
                 self.journal.log_baseline(k, t)
@@ -453,7 +505,7 @@ class ShadowRunner:
         if names:
             self._run_call(df, i, ctx, names)
 
-    SKIP_BLOCKS = ("daily_loss_limit", "cooldown", "total_risk_over_limit")
+    SKIP_BLOCKS = ("daily_loss_limit", "cooldown", "total_risk_over_limit", "max_trades_per_day", "outside_session")
 
     def _skip_blocked(self, ctx, ts):
         """True = do not call the model on this bar: code could not approve ANY new trade right now (cooldown, today's loss
@@ -512,7 +564,7 @@ class MultiShadowRunner:
         if agent is not None and agent not in self.agents:
             return False
         for n, r in self.agents.items():
-            if agent is None or n == agent:
+            if (agent is None or n == agent) and not (action == "start" and not r.enabled):
                 r._cmd = action
         return True
 

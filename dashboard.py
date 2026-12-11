@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 import pandas as pd
 
+import gates
 import store
 from baselines import BASELINES
 
@@ -321,6 +322,8 @@ class Hub:
             return {"ok": False, "error": "unknown action"}
         if symbol in self.inactive:
             return {"ok": False, "error": f"{symbol} is inactive (set BTCUSD / GOLD in .env)"}
+        if agent and action == "start" and any(not r.enabled for r in self._runners_of(agent)):
+            return {"ok": False, "error": f"{agent} is disabled: enable it in its settings first"}
         if symbol:
             targets = [symbol] if symbol in self.runners else []
         else:
@@ -330,6 +333,44 @@ class Hub:
             return {"ok": False, "error": "unknown symbol, model or action"}
         st = {s: self.runners[s].status() for s in done}
         return {"ok": True, "status": st[symbol] if symbol else st}      # one symbol: its status (as before); all symbols: by symbol
+
+    # ---- per-model gates: popup in the dashboard
+    def _runners_of(self, agent):
+        """the ShadowRunner of this model on every loaded symbol (each symbol has its own, all share ONE gate file)"""
+        return [v.agents[agent] for v in self.views.values() if agent in v.agents]
+
+    def gates_view(self):
+        out = {}
+        for v in self.views.values():
+            for name, r in v.agents.items():
+                if name not in out:
+                    r.gates.load()
+                    out[name] = dict(r.gates.view(), model_id=r.cfg.model_id, provider=r.cfg.provider)
+        return {"fields": gates.schema(), "agents": out}
+
+    def gates_op(self, req):
+        """req: {agent, op: save | select | enable | disable, values, note, version}"""
+        agent, op = req.get("agent"), req.get("op")
+        rs = self._runners_of(agent)
+        if not rs:
+            return {"ok": False, "error": "unknown model"}
+        g, err = rs[0].gates, None
+        g.load()
+        if op == "save":
+            _vid, err = g.save_version(req.get("values") or {}, req.get("note", ""))
+        elif op == "select":
+            err = None if g.select(str(req.get("version"))) else "unknown version"
+        elif op in ("enable", "disable"):
+            g.set_enabled(op == "enable")
+        else:
+            err = "unknown op"
+        if err:
+            return {"ok": False, "error": err}
+        for r in rs:
+            r.reload_gates()                      # every symbol's runner picks up the new version from the next bar
+        if op == "disable":
+            self.control(None, "stop", agent)     # an open trade is wound down exactly as with the Off button
+        return {"ok": True, "gates": self.gates_view(), "controls": {s: r.status() for s, r in self.runners.items()}}
 
     def _prev_seconds(self):
         return sum(int(r.get("seconds") or 0) for r in read_rows(os.path.join(self.log_dir, "runs.jsonl"))
@@ -512,6 +553,7 @@ class Hub:
                 quiet.append(st)
             out["agents"].append(dict(
                 name=name, model_id=r0.cfg.model_id, provider=r0.cfg.provider,
+                enabled=r0.enabled, risk_version=r0.gates.active_id,
                 open=sum(len(r.agent_book.open) for s, v, r in runners),
                 report=dict(agent=rep["agent"], baselines=rep["baselines"], verdict=rep["verdict"],
                             wait_rate=rep["wait_rate"], json_validity=rep["json_validity"], decisions=rep["decisions"]),
@@ -551,6 +593,9 @@ class Hub:
                         vers = [v for v in (q.get("versions") or [""])[0].split(",") if v] or None
                         body = json.dumps(_clean(hub.state(sym, vers)), default=str, allow_nan=False).encode()
                         kind = "application/json"
+                    elif path == "/api/gates":
+                        body = json.dumps(_clean(hub.gates_view()), default=str, allow_nan=False).encode()
+                        kind = "application/json"
                     elif path in ("/", "/index.html"):
                         body, kind = open(WEB, "rb").read(), "text/html; charset=utf-8"
                     else:
@@ -568,11 +613,15 @@ class Hub:
 
             def do_POST(self):
                 try:
-                    if self.path.split("?")[0] != "/api/control":
+                    path = self.path.split("?")[0]
+                    if path not in ("/api/control", "/api/gates"):
                         return self.send_error(404)
                     n = int(self.headers.get("Content-Length") or 0)
                     req = json.loads(self.rfile.read(n) or b"{}")
-                    body = json.dumps(hub.control(req.get("symbol"), req.get("action"), req.get("agent"))).encode()
+                    if path == "/api/gates":
+                        body = json.dumps(_clean(hub.gates_op(req)), default=str, allow_nan=False).encode()
+                    else:
+                        body = json.dumps(hub.control(req.get("symbol"), req.get("action"), req.get("agent"))).encode()
                 except Exception as e:
                     return self.send_error(500, str(e)[:200])
                 self.send_response(200)

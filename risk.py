@@ -9,6 +9,7 @@ import pandas as pd
 
 from agent import Decision
 from config import CFG
+from gates import hours_allowed
 
 
 class DailyState:
@@ -20,7 +21,7 @@ class DailyState:
         os.makedirs(cfg.state_dir, exist_ok=True)
         self.path = path or os.path.join(cfg.state_dir, "daily_state.json")
         self.s = {"day": None, "realised_bps": 0.0, "consec_losses": 0, "cooldown_until": None, "halted": False,
-                  "stopouts": []}
+                  "stopouts": [], "entries_today": 0}
         if os.path.exists(self.path):
             try:
                 self.s = json.load(open(self.path))
@@ -35,8 +36,14 @@ class DailyState:
     def roll(self, ts):
         d = str(ts.date())
         if self.s["day"] != d:
-            self.s.update(day=d, realised_bps=0.0, halted=False)  # cooldown/consec persist across days
+            self.s.update(day=d, realised_bps=0.0, halted=False, entries_today=0)  # cooldown/consec persist across days
             self._save()
+
+    def record_entry(self, ts):
+        """a new trade was opened: counts toward cfg.max_trades_per_day"""
+        self.roll(ts)
+        self.s["entries_today"] = int(self.s.get("entries_today", 0)) + 1
+        self._save()
 
     def record_trade(self, net_bps, ts, side=None, exit_reason=None):
         self.roll(ts)
@@ -102,6 +109,10 @@ def entry_blocker(open_positions: list, state, ts, cfg, ctx: dict):
         return "daily_loss_limit", "today's loss limit is used up (resets at 00:00 UTC)"
     if state.in_cooldown(ts):
         return "cooldown", f"cooldown until {str(state.s.get('cooldown_until'))[11:16]} UTC (after {cfg.cooldown_after_losses} losing trades in a row)"
+    if cfg.max_trades_per_day and int(state.s.get("entries_today", 0)) >= cfg.max_trades_per_day:
+        return "max_trades_per_day", f"{state.s.get('entries_today', 0)} trades opened today, the maximum is {cfg.max_trades_per_day}"
+    if not hours_allowed(cfg.session_hours_utc, ts.hour):
+        return "outside_session", f"entries only in UTC hours {cfg.session_hours_utc}"
     if ctx["spread_bps"] > cfg.max_spread_bps:
         return "spread_too_wide", f"spread {ctx['spread_bps']:g} bps is above the {cfg.max_spread_bps:g} bps limit"
     if in_news_window(ts, cfg) and not cfg.allow_news_entries:
@@ -159,6 +170,12 @@ def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState,
         return False, "daily_loss_limit", decision, None
     if state.in_cooldown(ts):
         return False, "cooldown", decision, None
+    if cfg.max_trades_per_day and int(state.s.get("entries_today", 0)) >= cfg.max_trades_per_day:
+        return False, "max_trades_per_day", decision, None
+    if not hours_allowed(cfg.session_hours_utc, ts.hour):
+        return False, "outside_session", decision, None
+    if cfg.min_confidence and decision.confidence < cfg.min_confidence:
+        return False, "confidence_too_low", decision, None
     if state.reentry_blocked(decision, ts):
         return False, "reentry_guard", decision, None
     if ctx["spread_bps"] > cfg.max_spread_bps:

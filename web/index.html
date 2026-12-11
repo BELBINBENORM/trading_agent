@@ -39,8 +39,28 @@ td.small{opacity:.55}th.grp{text-align:center;border-bottom:2px solid var(--grid
 .msbox{position:absolute;z-index:30;left:0;top:calc(100% + 4px);min-width:200px;max-height:280px;overflow:auto;background:var(--surface);border:1px solid var(--grid);border-radius:8px;padding:6px 12px;box-shadow:0 6px 18px rgba(0,0,0,.35)}
 .msbox label{display:block;white-space:nowrap;padding:2px 0;cursor:pointer}
 .opts{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin:4px 0 8px}.why{white-space:normal;max-width:260px;text-align:left;font-size:12px}
+
+#top{position:fixed;top:0;left:0;right:0;z-index:50;background:var(--surface);border-bottom:1px solid var(--grid);padding:8px 16px;box-shadow:0 2px 10px #0002}
+#top .in{max-width:1280px;margin:0 auto}.hrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}.hrow+.hrow{margin-top:8px}
+.brand{font-size:18px}.hrow button{font:inherit;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);padding:3px 14px;cursor:pointer}
+.hrow button.go{border-color:var(--up);color:var(--up)}.hrow button.halt{border-color:var(--dn);color:var(--dn)}.hrow button:disabled{opacity:.35;cursor:default}
+.mb{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 12px;font-weight:600;transition:opacity .2s}
+.mb.off{opacity:.38}.mb.sel{outline:2px solid var(--s1);opacity:1}.mb .ver{font-weight:400;font-size:11px;color:var(--ink2)}.mb.dis{text-decoration:line-through}
+.mb i.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+#pop{position:fixed;left:50%;transform:translateX(-50%);z-index:60;width:min(980px,96vw);max-height:calc(100vh - 150px);overflow:auto;background:var(--surface);border:1px solid var(--grid);border-radius:12px;box-shadow:0 10px 40px #0005;padding:14px 16px;display:none}
+#pop.open{display:block}#pop h3{margin:0;font-size:16px}#pop h4{margin:14px 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+.ptool{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:10px 0 2px}.ptool input[type=text]{flex:1;min-width:140px}
+#pop input,#pop select{font:inherit;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:4px 6px}
+#pop button{font:inherit;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);padding:4px 14px;cursor:pointer}
+#pop button.save{background:var(--up);border-color:var(--up);color:#fff;font-weight:600}#pop button:disabled{opacity:.4;cursor:default}
+.pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px 12px}.fld{display:flex;flex-direction:column;gap:2px;font-size:12px}
+.fld span.l{color:var(--ink2)}.fld input{width:100%}.fld small{color:var(--ink2);font-size:11px}.fld.mod input{border-color:var(--s2);background:var(--hl)}
+.pclose{float:right;font-size:18px!important;line-height:1;padding:0 9px!important}#pmsg{font-size:12px}#pmsg.err{color:var(--dn)}#pmsg.okk{color:var(--up)}
 </style></head><body>
-<h1>Trading agents <span id="sym" class="sub"></span></h1>
+<header id="top"><div class="in">
+<div class="hrow"><b class="brand">Trading Agent</b><span id="gstate" class="chip stp">…</span><button class="go" id="gstart">Start</button><button class="halt" id="gstop">Stop</button><span class="sub" id="sym"></span></div>
+<div class="hrow" id="mbtns"></div></div></header><div id="hpad"></div>
+<div id="pop"></div>
 <p class="sub" id="status">Loading…</p>
 <div class="bar"><span class="t">Current run: <b id="tcur">–</b></span><span class="t">Overall running time: <b id="tall">–</b></span></div>
 <div class="bar" id="ctl"></div>
@@ -261,7 +281,7 @@ function renderModels(){const c=S.controls||{},act=Object.keys(c).filter(s=>c[s]
     const chip=st==="running"?'<span class="chip run">ON</span>':st==="stopping"?'<span class="chip mid">STOPPING</span>':st==="cooling"?'<span class="chip mid">COOLING</span>':'<span class="chip stp">OFF</span>';
     const per=Object.keys(modes).map(s=>esc(s)+": "+modes[s]+((c[s].blocked||{})[a.name]?` <span class="neg">(calls paused: ${esc(c[s].blocked[a.name])})</span>`:"")).join(" · ");
     const lbl=st==="stopping"?"Cancel stop":on?"Turn OFF":"Turn ON";
-    return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td class="l">${esc(a.provider)} / ${esc(a.model_id)}</td><td>${chip}${pend?' <i class="sub">(working…)</i>':""}</td><td class="l">${per||"–"}</td><td>${a.open}</td><td><button class="sw${st==="running"?" on":""}" data-m="${esc(a.name)}" data-a="${on&&st!=="stopping"?"stop":"start"}" data-open="${a.open}">${lbl}</button></td></tr>`}).join("")}
+    return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td class="l">${esc(a.provider)} / ${esc(a.model_id)}</td><td>${chip}${pend?' <i class="sub">(working…)</i>':""}</td><td class="l">${per||"–"}</td><td>${a.open}</td><td><button class="sw${st==="running"?" on":""}" data-m="${esc(a.name)}" data-a="${on&&st!=="stopping"?"stop":"start"}" data-open="${a.open}" ${a.enabled===false?'disabled title="disabled in its settings"':""}>${a.enabled===false?"Disabled":lbl}</button></td></tr>`}).join("")}
 $("models").onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)return;const m=b.dataset.m,a=b.dataset.a;
   if(a==="stop"&&!confirm("Turn OFF "+m+"?"+(+b.dataset.open?"\nIt has "+b.dataset.open+" open trade(s): the model is asked how to end them (stop point, cooling time).":"\nIt will not be called again until you turn it on.")))return;
   b.disabled=true;try{await fetch("/api/control",{method:"POST",body:JSON.stringify({agent:m,action:a})})}catch(err){}poll()};
@@ -291,11 +311,67 @@ function render(){
   $("legend").innerHTML=names().map(n=>`<button class="${hidden.has(n)?"off":""}" data-n="${esc(n)}"><i class="key" style="background:${color(n)}"></i>${esc(n)}</button>`).join("");
   $("sym").textContent=S.symbols.join(" + ")+" · run "+S.run;
   $("status").textContent="Updated "+new Date().toLocaleTimeString()+" · refreshes every 10 s · shadow/demo only, not financial advice";
-  renderCtl();renderModels();candles();pnl();tables();applyAllCols();tick();
+  renderHeader();renderCtl();renderModels();candles();pnl();tables();applyAllCols();tick();
 }
 $("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
 ["win","who","pnlmode","tw","csym","tsym","tn","trange","crng"].forEach(i=>$(i).onchange=()=>S&&render());
 async function poll(){try{const sv=MS.scorever&&MS.scorever.init?[...MS.scorever.sel].join(","):"";const r=await fetch("/api/state"+(sv?"?versions="+encodeURIComponent(sv):""));if(!r.ok)throw new Error(r.status);S=await r.json();if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
+
+// ================= fixed header + per-model gate popup =================
+let G=null,P=null;   // G: /api/gates answer; P: popup state {name, draft, sel}
+const activeSyms=()=>Object.keys(S.controls||{}).filter(x=>S.controls[x].state!=="inactive");
+function renderHeader(){
+  const act=activeSyms(),st=act.map(x=>S.controls[x].state),pend=act.some(x=>S.controls[x].pending);
+  const g=st.includes("stopping")?"stopping":st.includes("running")?"running":st.includes("cooling")?"cooling":"stopped";
+  const chip=$("gstate");chip.className="chip "+(g==="running"?"run":g==="stopped"?"stp":"mid");
+  chip.textContent=g==="running"?"RUNNING":g==="stopping"?"STOPPING":g==="cooling"?"COOLING":"STOPPED";
+  $("gstart").disabled=g==="running";$("gstart").textContent=g==="stopping"?"Cancel stop":"Start";$("gstop").disabled=g==="stopped"||g==="stopping";
+  $("mbtns").innerHTML=S.agents.map(a=>{const c=S.controls||{},modes=[];act.forEach(x=>{const m=(c[x].agents||{})[a.name];if(m)modes.push(m)});
+    const on=modes.includes("running")||modes.includes("stopping")||modes.includes("cooling"),dis=a.enabled===false;
+    return`<button class="mb${on&&!dis?"":" off"}${dis?" dis":""}${P&&P.name===a.name?" sel":""}" data-m="${esc(a.name)}" title="${esc(a.provider)} / ${esc(a.model_id)}${dis?" · LLM disabled":on?" · on":" · off"}"><i class="dot" style="background:${color(a.name)}"></i>${esc(a.name)} <span class="ver">${esc(a.risk_version||"")}</span></button>`}).join("");
+  const h=$("top").offsetHeight;if($("hpad").style.height!==h+"px")$("hpad").style.height=h+"px";if(P)$("pop").style.top=(h+6)+"px";
+}
+async function post(url,body){const r=await fetch(url,{method:"POST",body:JSON.stringify(body)});return r.json()}
+$("gstart").onclick=async()=>{const b=$("gstart");b.disabled=true;try{for(const s of activeSyms())await post("/api/control",{symbol:s,action:"start"})}catch(e){}poll()};
+$("gstop").onclick=async()=>{if(!confirm("Stop ALL models?\nModels with open trades are asked how to end them. Models with no open trade are no longer called."))return;
+  const b=$("gstop");b.disabled=true;try{for(const s of activeSyms())await post("/api/control",{symbol:s,action:"stop"})}catch(e){}poll()};
+$("mbtns").onclick=e=>{const b=e.target.closest("button.mb");if(!b)return;P&&P.name===b.dataset.m?closePop():openPop(b.dataset.m)};
+function closePop(){P=null;$("pop").classList.remove("open");if(S)renderHeader()}
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&P)closePop()});
+document.addEventListener("mousedown",e=>{if(P&&!$("pop").contains(e.target)&&!e.target.closest("#top"))closePop()});
+const verLabel=(v,act)=>(v.id==="default"?"Default (config.py)":v.id+" · "+(v.ts||"").replace("T"," ").slice(0,16)+(v.note?" · "+v.note:""))+(v.id===act?"  ✓ active":"");
+async function openPop(name){
+  try{const r=await fetch("/api/gates");G=await r.json()}catch(e){alert("Cannot load gates: "+e.message);return}
+  const ag=G.agents[name];if(!ag)return;
+  P={name,draft:{...ag.values},sel:ag.active};
+  buildPop();$("pop").classList.add("open");renderHeader();
+}
+function buildPop(){
+  const ag=G.agents[P.name],groups=[...new Set(G.fields.map(f=>f.group))];
+  $("pop").innerHTML=`<button class="pclose" id="px" title="Close (Esc)">×</button><h3><i class="key" style="background:${color(P.name)}"></i> ${esc(P.name)} <span class="sub">${esc(ag.provider)} / ${esc(ag.model_id)}</span></h3>
+  <div class="ptool"><button class="sw${ag.enabled?" on":""}" id="pen">${ag.enabled?"LLM enabled":"LLM disabled"}</button>
+   <label>Version <select id="pver">${ag.versions.map(v=>`<option value="${esc(v.id)}">${esc(verLabel(v,ag.active))}</option>`).join("")}</select></label>
+   <input type="text" id="pnote" placeholder="note for this version (optional)" maxlength="120"><button class="save" id="psave">Save as new version</button></div>
+  <div id="pmsg" class="sub"></div>`+groups.map(g=>`<h4>${esc(g)}</h4><div class="pg">`+G.fields.filter(f=>f.group===g).map(f=>`<label class="fld" data-k="${f.key}" title="${esc(f.help)}"><span class="l">${esc(f.label)}</span>
+    <input data-k="${f.key}" ${f.kind==="text"?'type="text" placeholder="all day"':`type="number" min="${f.min}" max="${f.max}" step="${f.step}"`}><small></small></label>`).join("")+"</div>").join("");
+  $("pver").value=P.sel;fillPop();
+  $("px").onclick=closePop;
+  $("pver").onchange=()=>{const v=ag.versions.find(x=>x.id===$("pver").value);P.sel=v.id;P.draft={...v.values};$("pmsg").className="sub";fillPop(true)};
+  $("pop").oninput=e=>{const k=e.target.dataset.k;if(!k)return;const f=G.fields.find(x=>x.key===k);P.draft[k]=f.kind==="text"?e.target.value:(e.target.value===""?NaN:Number(e.target.value));markPop()};
+  $("pen").onclick=async()=>{const on=!ag.enabled;if(!on&&!confirm("Disable "+P.name+"?\nIt is stopped (open trades are wound down) and cannot be started until you enable it again."))return;
+    const r=await post("/api/gates",{agent:P.name,op:on?"enable":"disable"});if(!r.ok)return msg(r.error,1);G=r.gates;buildPop();msg(on?"LLM enabled":"LLM disabled",0,1);poll()};
+  $("psave").onclick=async()=>{const note=$("pnote").value||(P.sel!==ag.active?"copy of "+P.sel:"");$("psave").disabled=true;
+    try{const r=await post("/api/gates",{agent:P.name,op:"save",values:P.draft,note});if(!r.ok){msg(r.error,1);return}
+      G=r.gates;const a2=G.agents[P.name];P.sel=a2.active;P.draft={...a2.values};buildPop();msg("Saved as "+a2.active+" and applied (new values count from the next bar). It is loaded again after a restart.",0,1);poll()}
+    catch(e){msg("Save failed: "+e.message,1)}finally{const b=$("psave");if(b)b.disabled=false}}
+}
+function msg(t,err,ok){const m=$("pmsg");if(!m)return;m.textContent=t;m.className=err?"err":ok?"okk":"sub"}
+function fillPop(){const ag=G.agents[P.name];$("pop").querySelectorAll("input[data-k]").forEach(i=>{i.value=P.draft[i.dataset.k]??""});markPop()}
+function markPop(){const ag=G.agents[P.name],cur=ag.values,def=ag.defaults;let n=0;
+  $("pop").querySelectorAll(".fld").forEach(l=>{const k=l.dataset.k,d=P.draft[k],ch=String(d)!==String(cur[k]);if(ch)n++;l.classList.toggle("mod",ch);
+    l.querySelector("small").textContent="default "+(def[k]===""?"all day":def[k])+(String(d)!==String(def[k])?" · changed":"")});
+  const f=n?n+" unsaved change"+(n>1?"s":"")+" - press Save":P.sel!==ag.active?"Loaded "+P.sel+" - press Save to apply it":"No unsaved changes (active: "+ag.active+")";
+  if(!$("pmsg").className.match(/err|okk/)||n)msg(f)}
 document.querySelectorAll(".card").forEach((c,k)=>{const h2=c.querySelector("h2");if(!h2)return;const key="min:"+h2.textContent.trim().slice(0,30);
   const b=document.createElement("button");b.className="minbtn";b.title="Minimise / expand";
   const set=m=>{c.classList.toggle("min",m);b.textContent=m?"+":"\u2212";try{localStorage.setItem(key,m?"1":"0")}catch(e){}};

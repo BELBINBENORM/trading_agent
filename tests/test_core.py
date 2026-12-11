@@ -228,7 +228,8 @@ def test_400_drops_optional_params_for_that_retry_only(monkeypatch):
 
 def test_error_details_are_kept(monkeypatch):
     c, _ = groq_client(monkeypatch, [FakeResp(429, text="slow down" * 100, headers={"retry-after": "17"}),
-                                      FakeResp(200, ok_body("", "length")), FakeResp(200, ok_body("hi" * 400))])
+                                      FakeResp(200, ok_body("", "length")), FakeResp(200, ok_body("", "length")),   # empty JSON-mode answer -> one retry without JSON mode (also empty)
+                                      FakeResp(200, ok_body("hi" * 400))])
     r = c.complete("s", "u")
     assert r.error == "http_429" and r.retry_after_s == 17.0 and len(r.http_body) == 300
     c.pool.keys[0].cool_until = 0.0              # the 429 put the only key to sleep for 17 s; wake it for the next call
