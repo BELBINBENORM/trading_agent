@@ -161,21 +161,21 @@ def test_gain_and_stop_bps_for_the_log():
 def test_backup_key_only_on_daily_limit(monkeypatch):
     import llm_client as lc
     from dataclasses import replace
-    monkeypatch.setenv("BTCUSD#_GROQ_API_KEY", "k1")
-    monkeypatch.setenv("GOLD24-7.i#_GROQ_API_KEY", "k2")
+    monkeypatch.setenv("BTCUSD#_GROQ_API_KEY", "k1-btc-key")
+    monkeypatch.setenv("GOLD24-7.i#_GROQ_API_KEY", "k2-gold-key")
     monkeypatch.setenv("BTCUSD#_BACKUP_KEY_SYMBOLS", "GOLD24-7.i#")
     c = lc.OpenAICompatClient(replace(CFG, symbol="BTCUSD#", provider="groq", model_id="m"))
-    assert c.keys == ["k1", "k2"]
+    assert [k.value for k in c.pool.keys] == ["k1-btc-key", "k2-gold-key"]
     seen = []
-    replies = [lc.LLMResult("", "m", 0, error="http_429", http_body="Rate limit reached ... on tokens per minute (TPM)"),
-               lc.LLMResult("", "m", 0, error="http_429", http_body="Rate limit reached ... on tokens per day (TPD)"),
+    replies = [lc.LLMResult("", "m", 0, error="http_429", http_body="Rate limit reached ... on tokens per minute (TPM)", body_full="tokens per minute (TPM)"),
+               lc.LLMResult("", "m", 0, error="http_429", http_body="Rate limit reached ... on tokens per day (TPD)", body_full="tokens per day (TPD)"),
                lc.LLMResult("{}", "m", 0)]
-    def fake(s, u, t=0.0):
-        seen.append(c.key)
+    def fake(s, u, t, key):
+        seen.append(key.value)
         return replies.pop(0)
     c._complete_once = fake
-    assert c.complete("s", "u").error == "http_429" and seen == ["k1"]          # per-minute limit: no switch
-    assert c.complete("s", "u").error is None and seen == ["k1", "k1", "k2"]    # daily limit: second key, same call
+    assert c.complete("s", "u").error == "http_429" and seen == ["k1-btc-key"]            # per-minute limit: no switch
+    assert c.complete("s", "u").error is None and seen == ["k1-btc-key", "k1-btc-key", "k2-gold-key"]   # daily limit: second key, same call
 
 
 def test_reward_risk_gate_blocks_tiny_target_with_wide_stop():

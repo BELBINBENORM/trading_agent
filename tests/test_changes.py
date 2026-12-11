@@ -72,11 +72,12 @@ def test_risk_based_lots_btc_ok_gold_skipped():
 def test_gate_returns_lots_and_rejects_min_lot(tmp_path):
     from risk import gate, DailyState
     ts = pd.Timestamp("2026-12-01 10:00", tz="UTC")
-    st = DailyState(replace(CFG, state_dir=str(tmp_path)), path=str(tmp_path / "d.json"))
+    base = replace(CFG, state_dir=str(tmp_path), risk_per_trade_usd=50.0, min_stop_bps=20.0, max_stop_bps=60.0, min_reward_risk=0.0)   # own limits: independent of .env
+    st = DailyState(base, path=str(tmp_path / "d.json"))
     ctx = {"price": 90000.0, "spread_bps": 3.0}
-    ok, why, d, sb = gate(_dec(89500.0), ctx, [], st, ts, replace(CFG, contract_size=1.0))
-    assert ok and d.lots > 0 and sb >= CFG.min_stop_bps
-    ok, why, *_ = gate(_dec(89500.0), ctx, [], st, ts, replace(CFG, contract_size=100.0))
+    ok, why, d, sb = gate(_dec(89500.0), ctx, [], st, ts, replace(base, contract_size=1.0))
+    assert ok and d.lots > 0 and sb >= base.min_stop_bps
+    ok, why, *_ = gate(_dec(89500.0), ctx, [], st, ts, replace(base, contract_size=100.0))
     assert not ok and why == "min_lot_exceeds_risk"
 
 
@@ -128,16 +129,22 @@ def test_http_429_tpd_carries_wait_and_fallback_switches(monkeypatch):
     cfg = replace(CFG, provider="groq", model_id="openai/gpt-oss-120b", agent_name="")
     monkeypatch.setenv("GROQ_API_KEY", "k")
     c = L.OpenAICompatClient(cfg)
-    monkeypatch.setattr(c, "_post", lambda payload: R())
-    res = c.complete("s", "u")
+    monkeypatch.setattr(c, "_post", lambda payload, key: R())
+    # one HTTP attempt: the wait and the remaining-token count are carried on the result
+    res = c._complete_once("s", "u", 0.0, c.pool.keys[0])
     assert res.error == "http_429" and res.retry_after_s == pytest.approx(352.08) and res.rl_remaining_tokens == 12
+    # through the key pool: a daily (TPD) limit with a single key leaves no key to rotate to -> all_keys_exhausted
+    res = c.complete("s", "u")
+    assert res.error == "all_keys_exhausted" and res.retry_after_s > 0
 
     class P(L.LLMClient):
-        cfg = cfg
         def complete(self, s, u, temperature=0.0): return L.LLMResult("", "primary", 0.0, error="http_503")
     class F(L.LLMClient):
         def complete(self, s, u, temperature=0.0): return L.LLMResult("{}", "fallback", 0.1)
     assert L.FallbackClient(P(), F()).complete("s", "u").model_id == "fallback"
+    class X(L.LLMClient):                                             # no key left in the pool -> the fallback model answers
+        def complete(self, s, u, temperature=0.0): return L.LLMResult("", "primary", 0.0, error="all_keys_exhausted")
+    assert L.FallbackClient(X(), F()).complete("s", "u").model_id == "fallback"
 
 
 def test_health_jitter_and_429_retry_after():

@@ -5,7 +5,7 @@ import pytest
 
 from agent import parse_plan, decide, Decision
 from config import CFG
-from risk import gate, DailyState, stop_bps_from
+from risk import gate as _gate, DailyState, stop_bps_from
 import shadow_scorer as sc
 from report import non_overlapping, day_block_bootstrap
 from data import mt5_feed
@@ -14,9 +14,18 @@ from context import build_context
 TS = pd.Timestamp("2026-11-25 10:00", tz="UTC")
 CTX = {"price": 90000.0, "spread_bps": 2.4}
 
+# The gate tests use their OWN limits, so they do not change when the live config (or .env) is retuned:
+# stop clamp 20-60 bps, and a $50 risk budget so the smallest lot (0.01 BTC at 90k) can carry any stop in that range.
+TCFG = replace(CFG, min_stop_bps=20.0, max_stop_bps=60.0, risk_per_trade_usd=50.0, contract_size=1.0,
+               min_reward_risk=0.4, max_hold_min=120, min_horizon_min=15)
+
+
+def gate(decision, ctx, open_positions, state, ts, cfg=TCFG):
+    return _gate(decision, ctx, open_positions, state, ts, cfg)
+
 
 def st(tmp_path):
-    return DailyState(replace(CFG, state_dir=str(tmp_path)), str(tmp_path / "s.json"))
+    return DailyState(replace(TCFG, state_dir=str(tmp_path)), str(tmp_path / "s.json"))
 
 
 # ---- parser (new answer format: trades[] + new_trade + wake_when): everything bad becomes an invalid plan = wait
@@ -31,8 +40,11 @@ def test_bad_json_becomes_wait(txt):
 def test_good_json():
     p = parse_plan('```{"trades":[{"position_id":"P1","action":"hold","thesis":"ok"}],'
                    '"new_trade":{"action":"short","confidence":0.6,"expected_minutes":45,"thesis":"x","invalidation_price":90300,'
-                   '"target_price":89700},"wake_when":[{"type":"price_above","value":90500,"why":"w"}],"next_check_min":20}```', {"P1"})
-    assert p.valid_json and p.primary().action == "short" and len(p.decisions) == 2 and p.wake and p.next_check_min == 20
+                   '"target_price":89700},"wake_when":[{"type":"price_above","value":90500,"why":"w"}],"next_check_min":10}```', {"P1"})
+    assert p.valid_json and p.primary().action == "short" and len(p.decisions) == 2 and p.wake and p.next_check_min == 10
+    # a longer wish is clamped to cfg.next_check_max_min (15)
+    p = parse_plan('{"trades":[],"new_trade":{"action":"none"},"next_check_min":20}', set())
+    assert p.next_check_min == CFG.next_check_max_min
 
 
 # ---- risk gate
@@ -172,9 +184,9 @@ def test_closed_call_notes_budget_and_clears_wake():
 # ---- agent health / backoff
 def test_backoff_degraded_and_reset():
     from health import Health
-    h = Health(CFG)
+    h = Health(replace(CFG, backoff_jitter=0.0))          # jitter off: exact steps
     waits = [h.fail(TS, "http_500") / 60 for _ in range(5)]
-    assert waits == [1, 2, 5, 10, 30] and h.degraded and not h.can_call(TS + pd.Timedelta(minutes=29))
+    assert waits == [1, 2, 5, 15, 30] and h.degraded and not h.can_call(TS + pd.Timedelta(minutes=29))
     assert h.can_call(TS + pd.Timedelta(minutes=30))
     h.ok()
     assert h.fails == 0 and not h.degraded and h.can_call(TS)
@@ -219,6 +231,7 @@ def test_error_details_are_kept(monkeypatch):
                                       FakeResp(200, ok_body("", "length")), FakeResp(200, ok_body("hi" * 400))])
     r = c.complete("s", "u")
     assert r.error == "http_429" and r.retry_after_s == 17.0 and len(r.http_body) == 300
+    c.pool.keys[0].cool_until = 0.0              # the 429 put the only key to sleep for 17 s; wake it for the next call
     r = c.complete("s", "u")
     assert r.error == "truncated_length" and r.finish_reason == "length"
     r = c.complete("s", "u")

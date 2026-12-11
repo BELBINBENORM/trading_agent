@@ -179,7 +179,7 @@ class Config:
     llm_max_seconds_per_step: float = 45.0   # stop immediate retries once one agent's call has used this long (a slow model must not delay the others)
     retry_now: int = 2                     # first failure of a streak is repeated at once, up to N times (different prompt, temperature 0.3)
     retry_temperature: float = 0.3         # temperature of every retry
-    # failure backoff per agent: a failed CALL (after its immediate retries) waits 1, 2, 5, 10, 30 min; 429 waits Retry-After
+    # failure backoff per agent: a failed CALL (after its immediate retries) waits 1, 2, 5, 15, 30, 60 min; 429 waits Retry-After
     backoff_min: tuple = (1, 2, 5, 15, 30, 60)
     degraded_after: int = 5                # failed calls in a row -> DEGRADED: no calls except one probe every probe_min
     probe_min: int = 30                    # probe interval when DEGRADED, and pause interval after 401 / 402 / 403 (key or credit problem)
