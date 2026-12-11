@@ -4,31 +4,27 @@
 <style>
 :root{--bg:#f6f6f5;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e8e8e6;--up:#00a37a;--dn:#e0443f;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#8a6cf0;--hl:#eaf0fa}
 @media (prefers-color-scheme:dark){:root{--bg:#101010;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#2c2c2c;--up:#2bc79a;--dn:#ef6a65;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#9b86f5;--hl:#222c3b}}
-*{box-sizing:border-box}body{margin:0 auto;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;padding:16px;max-width:1280px}
+*{box-sizing:border-box}body{height:100vh;overflow:hidden;margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;padding:16px}
 h1{font-size:19px;margin:0}h2{font-size:15px;margin:0 0 4px}.sub{color:var(--ink2);margin:0 0 8px}
 .card{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:14px;margin-top:12px;position:relative}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:12px}
-.tile{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:10px 12px}.tile b{display:block;font-size:21px}.tile span{color:var(--ink2);font-size:12px}
+.page .card{background:transparent;border:0;border-radius:0;padding:0}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:6px 0}.legend button{background:none;border:0;color:var(--ink);font:inherit;cursor:pointer;display:flex;align-items:center;gap:6px;padding:0}
 .legend button.off{opacity:.35}.key{width:14px;height:3px;border-radius:2px;display:inline-block}
 canvas{width:100%;display:block;touch-action:pan-y}
-.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--grid);border-radius:8px;padding:8px 10px;font-size:12px;box-shadow:0 4px 14px #0003;display:none;z-index:2;white-space:nowrap}
-.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.tip{position:absolute;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:8px;padding:9px 11px;font-size:12px;line-height:1.4;box-shadow:0 5px 18px #0004;display:none;z-index:2;white-space:normal;max-width:min(360px,calc(100vw - 24px))}
+.tip>div+div{margin-top:4px}.tip-title{font-weight:700;padding-bottom:4px;margin-bottom:4px;border-bottom:1px solid var(--grid)}
+.model-tip{position:fixed;z-index:60;border-color:#b9770e;max-width:min(380px,calc(100vw - 24px))}
+.scroll{overflow:hidden;min-height:0;flex:1}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th,td{text-align:right;padding:5px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}th{color:var(--ink2);font-weight:500;font-size:12px}th:first-child,td:first-child{text-align:left}
 td.l,th.l{text-align:left}.pos{color:var(--up)}.neg{color:var(--dn)}
 select{font:inherit;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:3px 6px}
-.card.min>*:not(h2):not(.minbtn){display:none}.card h2{padding-right:34px}.minbtn{position:absolute;top:10px;right:12px;width:26px;height:26px;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);cursor:pointer;font:600 16px/1 system-ui}
-.bar{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:6px 0 2px}.bar .t b{font-variant-numeric:tabular-nums}
-.ctl{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:5px 10px}
-.ctl button{font:inherit;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);padding:3px 10px;cursor:pointer}
-.ctl.off{opacity:.35}.ctl button:disabled{opacity:.35;cursor:default}.ctl .go{border-color:var(--up);color:var(--up)}.ctl .halt{border-color:var(--dn);color:var(--dn)}
+.card h2{padding-right:0}
 .chip{font-size:11px;font-weight:600;border-radius:999px;padding:2px 8px;border:1px solid var(--grid);color:var(--ink2)}
 .chip.run{color:var(--up);border-color:var(--up)}.chip.stp{color:var(--dn);border-color:var(--dn)}.chip.mid{color:#b9770e;border-color:#b9770e}
 tr.first td{background:var(--hl);border-top:2px solid var(--ink2)}
-.colbtn{position:absolute;top:10px;right:46px;height:26px;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);cursor:pointer;font:12px system-ui;padding:0 8px}
-.colmenu{display:none;position:absolute;top:40px;right:46px;z-index:5;background:var(--surface);border:1px solid var(--grid);border-radius:8px;padding:8px 10px;box-shadow:0 4px 14px #0003;max-height:320px;overflow:auto}
-.colmenu.open{display:block}.colmenu label{display:block;white-space:nowrap;font-size:12px;padding:1px 0;cursor:pointer}
-.card.min .colbtn,.card.min .colmenu{display:none}
+.colpicker{position:relative;display:inline-block;flex:none}
+.colmenu{display:none;position:absolute;top:calc(100% + 4px);right:0;z-index:30;min-width:200px;background:var(--surface);border:1px solid var(--grid);border-radius:8px;padding:8px 10px;box-shadow:0 4px 14px #0003;max-height:320px;overflow:auto}
+.colpicker[open] .colmenu{display:block}.colmenu label{display:block;white-space:nowrap;font-size:12px;padding:1px 0;cursor:pointer}
 .verdict{font-size:12px;color:var(--ink2);white-space:normal;max-width:360px;text-align:left}
 .sw{font:inherit;font-weight:600;min-width:92px;border:1px solid var(--grid);border-radius:999px;padding:3px 12px;cursor:pointer;background:var(--surface);color:var(--ink2)}
 .sw.on{background:var(--up);border-color:var(--up);color:#fff}.sw:disabled{opacity:.4;cursor:default}
@@ -43,82 +39,173 @@ td.small{opacity:.55}th.grp{text-align:center;border-bottom:2px solid var(--grid
 #top{position:fixed;top:0;left:0;right:0;z-index:50;background:var(--surface);border-bottom:1px solid var(--grid);padding:8px 16px;box-shadow:0 2px 10px #0002}
 #top .in{max-width:1280px;margin:0 auto}.hrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}.hrow+.hrow{margin-top:8px}
 .brand{font-size:18px}.hrow button{font:inherit;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);padding:3px 14px;cursor:pointer}
+#gcontrol{margin-left:auto;min-width:78px;white-space:nowrap}
 .hrow button.go{border-color:var(--up);color:var(--up)}.hrow button.halt{border-color:var(--dn);color:var(--dn)}.hrow button:disabled{opacity:.35;cursor:default}
-.mb{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 12px;font-weight:600;transition:opacity .2s}
-.mb.off{opacity:.38}.mb.sel{outline:2px solid var(--s1);opacity:1}.mb .ver{font-weight:400;font-size:11px;color:var(--ink2)}.mb.dis{text-decoration:line-through}
-.mb i.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
-#side{position:fixed;right:0;bottom:0;top:var(--hh,90px);width:250px;z-index:45;background:var(--surface);border-left:1px solid var(--grid);box-shadow:-2px 0 10px #0002;padding:10px;overflow-y:auto;transform:translateX(102%);transition:transform .2s}
-body.sb #side{transform:none}#side h5{margin:2px 4px 8px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
-#side .info{border:1px solid var(--grid);border-radius:10px;padding:8px 10px;margin:0 0 12px;font-size:12px}#side .info div{display:flex;justify-content:space-between;gap:8px;padding:2px 0}#mbtns{display:flex;flex-direction:column;gap:6px}#mbtns .mb{font:inherit;border:1px solid var(--grid);background:var(--surface);color:var(--ink);cursor:pointer}#mbtns .mb{display:flex;width:100%;border-radius:10px;padding:7px 10px;justify-content:flex-start;text-align:left;flex-wrap:wrap;gap:2px 6px}
-#mbtns .mb .ver{flex-basis:100%;padding-left:15px}#mbtns .mb i.st{margin-left:auto;font-style:normal;font-size:10px;font-weight:700;border-radius:999px;padding:1px 7px;border:1px solid}
-#mbtns .mb i.st.on{color:var(--up);border-color:var(--up)}#mbtns .mb i.st.of{color:var(--dn);border-color:var(--dn)}
-#hstats{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;font-variant-numeric:tabular-nums}#hstats b{font-weight:600}#msb{margin-left:auto;display:inline-flex;align-items:center;gap:6px}#msb.act{border-color:var(--s1)!important;outline:1px solid var(--s1)}
-@media (min-width:1100px){body{transition:padding-left .2s}body.sb{padding-right:266px;max-width:none}}
-#pop .sw.on{background:var(--up);border-color:var(--up);color:#fff}#pop .sw.off{background:var(--dn);border-color:var(--dn);color:#fff}
+#page-nav{position:fixed;left:0;top:var(--hh,90px);bottom:0;width:210px;z-index:44;display:flex;flex-direction:column;gap:7px;padding:8px;background:var(--surface);border-right:1px solid var(--grid);overflow:hidden}
+#page-tabs{display:flex;flex-direction:column;gap:7px}
+.page-tab{display:flex;align-items:center;gap:10px;min-height:40px;padding:8px 10px;border:0;border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.page-tab svg{width:16px;height:16px;flex:none;color:var(--ink2)}
+.page-tab:hover{background:var(--hl)}.page-tab.active{background:#315880;color:#fff;font-weight:600}.page-tab.active svg{color:#fff}
+#pages{height:calc(100vh - var(--hh) - 32px);max-width:1280px;margin-left:220px;overflow:hidden}.page{display:none}.page.active{display:block;height:100%;overflow:hidden}
+.page.active:not(#page-model):not(#page-candles){overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:var(--s1) var(--grid);scrollbar-gutter:stable}
+.page.active:not(#page-model):not(#page-candles)::-webkit-scrollbar{width:10px}
+.page.active:not(#page-model):not(#page-candles)::-webkit-scrollbar-track{background:var(--grid);border-radius:8px}
+.page.active:not(#page-model):not(#page-candles)::-webkit-scrollbar-thumb{background:var(--s1);border:2px solid var(--grid);border-radius:8px}
+.page.active:not(#page-model):not(#page-candles)::-webkit-scrollbar-thumb:hover{background:#1b64b5}
+.page-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-bottom:4px}.page-head h2{flex:none}
+.page-filters{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;font-size:12px}
+.page-filters label{display:flex;align-items:center;gap:5px}
+.page .card{height:100%;min-height:0;margin:0;display:flex;flex-direction:column}
+.page.active:not(#page-model):not(#page-candles) .card{height:auto;min-height:100%;overflow:visible}
+.page.active:not(#page-model):not(#page-candles) .scroll{overflow-x:auto;overflow-y:hidden;min-height:auto;flex:none;scrollbar-width:thin;scrollbar-color:var(--s1) var(--grid)}
+.page.active:not(#page-model):not(#page-candles) .scroll::-webkit-scrollbar{height:10px}
+.page.active:not(#page-model):not(#page-candles) .scroll::-webkit-scrollbar-track{background:var(--grid);border-radius:8px}
+.page.active:not(#page-model):not(#page-candles) .scroll::-webkit-scrollbar-thumb{background:var(--s1);border:2px solid var(--grid);border-radius:8px}
+.page.active:not(#page-model):not(#page-candles) .scroll::-webkit-scrollbar-thumb:hover{background:#1b64b5}
+#page-candles .card canvas{flex:1 1 0;height:0;min-height:140px;max-height:460px}
+.page:not(#page-model) .sub{font-size:11px;line-height:1.25;margin:0 0 5px}
+.page table{table-layout:auto;width:max-content;min-width:100%;font-size:12px;line-height:1.3}
+.page th,.page td{padding:5px 6px;white-space:nowrap}
+.page .why,.page .verdict{max-width:320px;white-space:normal;overflow-wrap:anywhere}
+#page-trades table{font-size:11px}
+.page .card>h2{margin-bottom:5px}
+.page .card>.page-head{flex:none}
+#run-summary{margin-top:auto;border:1px solid var(--grid);border-radius:10px;padding:9px 10px;font-size:12px}
+#run-summary h5{margin:0 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+#run-stats{display:flex;flex-direction:column;gap:5px}
+#run-stats div{display:flex;justify-content:space-between;gap:8px}
+#run-stats span{color:var(--ink2)}#run-stats b{font-weight:600;text-align:right}
+#hstats{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;font-variant-numeric:tabular-nums}#hstats b{font-weight:600}
+.model-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.model-tile{display:flex;min-height:96px;flex-direction:column;justify-content:center;gap:9px;padding:14px;border:1px solid var(--grid);border-radius:10px;background:var(--surface);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.model-tile:hover{border-color:var(--s1);background:var(--hl)}
+.model-tile.sel{border-color:var(--s1);outline:2px solid var(--s1)}
+.model-tile-head{display:flex;align-items:center;gap:8px}
+.model-tile-head b{font-weight:600;overflow-wrap:anywhere}
+.model-tile-head .key{width:9px;height:9px;border-radius:50%;flex:none}
+.model-tile-head .chip{margin-left:auto;white-space:nowrap}
+.model-warning{color:#b9770e;font-size:16px;line-height:1;flex:none;cursor:help}
+.model-warning:focus-visible{outline:2px solid #b9770e;outline-offset:2px;border-radius:3px}
+.model-version,.model-provider{display:block;color:var(--ink2);font-size:12px;overflow-wrap:anywhere}
+#models-view{height:calc(100vh - var(--hh) - 48px);overflow:auto;padding:2px}
+#models-view h2{margin-bottom:4px}
+.model-grid{align-content:start}
+#models-view,#pop,#pbelow,.colmenu,.msbox{scrollbar-width:thin;scrollbar-color:var(--s1) var(--grid)}
+#models-view::-webkit-scrollbar,#pop::-webkit-scrollbar,#pbelow::-webkit-scrollbar,.colmenu::-webkit-scrollbar,.msbox::-webkit-scrollbar{width:10px;height:10px}
+#models-view::-webkit-scrollbar-track,#pop::-webkit-scrollbar-track,#pbelow::-webkit-scrollbar-track,.colmenu::-webkit-scrollbar-track,.msbox::-webkit-scrollbar-track{background:var(--grid);border-radius:8px}
+#models-view::-webkit-scrollbar-thumb,#pop::-webkit-scrollbar-thumb,#pbelow::-webkit-scrollbar-thumb,.colmenu::-webkit-scrollbar-thumb,.msbox::-webkit-scrollbar-thumb{background:var(--s1);border:2px solid var(--grid);border-radius:8px}
+#models-view::-webkit-scrollbar-thumb:hover,#pop::-webkit-scrollbar-thumb:hover,#pbelow::-webkit-scrollbar-thumb:hover,.colmenu::-webkit-scrollbar-thumb:hover,.msbox::-webkit-scrollbar-thumb:hover{background:#1b64b5}
+@media(max-width:700px){#page-nav{right:0;bottom:auto;width:auto;height:108px;gap:4px;padding:4px;overflow:hidden;border-right:0;border-bottom:1px solid var(--grid)}#page-tabs{flex:0 0 52px;flex-direction:row;gap:2px;overflow:hidden}#page-tabs .page-tab{flex:1 1 0;min-width:0;min-height:40px;justify-content:center;flex-direction:column;gap:1px;padding:2px 0;font-size:9px;line-height:1.05;white-space:normal}#page-tabs .page-tab svg{width:14px;height:14px}#run-summary{flex:1;min-height:0;margin:0;padding:3px 8px;overflow:hidden}#run-summary h5{display:none}#run-stats{flex-direction:row;gap:8px;overflow:hidden}#run-stats div{flex:1;min-width:0;gap:0;white-space:normal;flex-direction:column;font-size:9px;line-height:1.1}#run-stats b{overflow-wrap:anywhere;text-align:left}#pages{margin-left:0;padding-top:114px}#models-view{height:calc(100vh - var(--hh) - 130px)}#pop{height:calc(100vh - var(--hh) - 130px)}}
+#pop .sw.on{background:var(--up);border-color:var(--up);color:#fff}
+#pop .sw.off{background:var(--dn);border-color:var(--dn);color:#fff}
 #pop .sw{font-weight:700;min-width:120px}
-#pop{position:fixed;left:50%;transform:translateX(-50%);z-index:60;width:min(980px,96vw);max-height:calc(100vh - 150px);overflow:auto;background:var(--surface);border:1px solid var(--grid);border-radius:12px;box-shadow:0 10px 40px #0005;padding:14px 16px;display:none}
-#pop.open{display:block}#pop h3{margin:0;font-size:16px}#pop h4{margin:14px 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+#pop{position:relative;width:100%;height:calc(100vh - var(--hh) - 48px);overflow:hidden;background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:14px 16px;display:none;flex-direction:column}
+#pop.open{display:flex}#pop h3{margin:0;font-size:16px}#pop h4{margin:14px 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+@media(max-width:700px){#pop{height:100%}}
+#phead{flex:none}#pbelow{flex:1;min-height:0;overflow:auto}
 .ptool{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:10px 0 2px}.ptool input[type=text]{flex:1;min-width:140px}
 #pop input,#pop select{font:inherit;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:4px 6px}
 #pop button{font:inherit;border:1px solid var(--grid);border-radius:6px;background:var(--surface);color:var(--ink);padding:4px 14px;cursor:pointer}
 #pop button.save{background:var(--up);border-color:var(--up);color:#fff;font-weight:600}#pop button:disabled{opacity:.4;cursor:default}
 .pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px 12px}.fld{display:flex;flex-direction:column;gap:2px;font-size:12px}
 .fld span.l{color:var(--ink2)}.fld input{width:100%}.fld small{color:var(--ink2);font-size:11px}.fld.mod input{border-color:var(--s2);background:var(--hl)}
-.pclose{float:right;font-size:18px!important;line-height:1;padding:0 9px!important}#pmsg{font-size:12px}#pmsg.err{color:var(--dn)}#pmsg.okk{color:var(--up)}
+.pclose{float:right;font-size:12px!important;line-height:1.4;padding:5px 10px!important}#pmsg{font-size:12px}#pmsg.err{color:var(--dn)}#pmsg.okk{color:var(--up)}
+#pop button.pclose{background:var(--dn);border-color:var(--dn);color:#fff;font-weight:700}
+#pop button.pclose:hover{filter:brightness(.92)}
+.confirm-overlay{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:16px;background:#0008}
+.confirm-overlay[hidden]{display:none}
+.confirm-dialog{width:min(420px,100%);padding:18px;background:var(--surface);color:var(--ink);border:1px solid var(--grid);border-radius:12px;box-shadow:0 10px 32px #0005}
+.confirm-dialog h2{margin:0 0 6px;font-size:16px}.confirm-dialog p{margin:0;color:var(--ink2)}
+.confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+.confirm-actions button{font:inherit;border:1px solid var(--grid);border-radius:6px;padding:5px 14px;background:var(--surface);color:var(--ink);cursor:pointer}
+.confirm-actions button.discard{background:var(--dn);border-color:var(--dn);color:#fff;font-weight:600}
 </style></head><body>
 <header id="top"><div class="in">
-<div class="hrow"><b class="brand">Trading Agent</b><span id="gstate" class="chip stp">…</span><button class="go" id="gstart">Start</button><button class="halt" id="gstop">Stop</button><span id="hstats"><span>Open: <b id="hopen">0</b></span><span>Closed: <b id="hclosed">0</b></span><span>P/L: <b id="hpl">$0.00</b></span><span>UTC <b id="hutc">–</b></span><span>Running <b id="hrun">–</b></span></span><button id="msb" title="Show / hide the side panel">Models ☰ <span class="chip" id="mcnt">0</span></button></div></div></header><div id="hpad"></div>
-<aside id="side"><h5>Run</h5><div class="info"><div><span>Stocks · run</span><b id="sym">–</b></div><div><span>Current running time</span><b id="tcur">–</b></div><div><span>Overall running time</span><b id="tall">–</b></div></div><h5>Models <span class="sub">(click one: risk gates · LLM · prompt)</span></h5><div id="mbtns"></div></aside>
-<div id="pop"></div>
-<p class="sub" id="status">Loading…</p>
-<div class="bar" id="ctl"></div>
-<div class="card"><h2>Models: on / off</h2>
-<p class="sub">Every model starts <b>OFF</b> (also after each restart of run_shadow.py). Turn a model ON to start its calls, OFF to stop it: with an open trade it is first asked how to end it (as with Stop). A switch acts on every active stock; the Start / Stop buttons above act on all models of one stock.</p>
-<div class="scroll"><table id="models"></table></div></div>
-<div class="tiles" id="tiles"></div>
+<div class="hrow"><b class="brand">Trading Agent</b><span id="gstate" class="chip stp">…</span><span id="hstats"><span>Open: <b id="hopen">0</b></span><span>Closed: <b id="hclosed">0</b></span><span>P/L: <b id="hpl">$0.00</b></span><span>UTC <b id="hutc">–</b></span></span><button class="go" id="gcontrol">Start</button></div></div></header><div id="hpad"></div>
+<nav id="page-nav" aria-label="Dashboard pages">
+<div id="page-tabs">
+<button class="page-tab" data-page="candles"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3v14M8 5v10M13 2v16M18 6v8"/><path d="M1.5 6h3v5h-3zM6.5 8h3v4h-3zM11.5 5h3v7h-3zM16.5 8h3v4h-3z"/></svg><span>Candles</span></button>
+<button class="page-tab active" data-page="model" aria-current="page"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 3.5a3 3 0 0 0-3 3v.2a2.8 2.8 0 0 0-1 5.2v.6a3 3 0 0 0 4 2.8V3.5Zm6 0a3 3 0 0 1 3 3v.2a2.8 2.8 0 0 1 1 5.2v.6a3 3 0 0 1-4 2.8V3.5Z"/><path d="M7 7h2m2 0h2M7 10h2m2 0h2M7 13h2m2 0h2"/></svg><span>Model</span></button>
+<button class="page-tab" data-page="score"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 17.5h16M4 15v-4m4 4V8m4 7V5m4 10V2.5"/><path d="m3 8 4-3 4 1 5-4"/></svg><span>Score</span></button>
+<button class="page-tab" data-page="calls"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 9a7 7 0 1 1 1.8 5M3 4v5h5"/><path d="M10 5v5l3 2"/></svg><span>Call History</span></button>
+<button class="page-tab" data-page="triggers"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2"/><path d="m5 11 3-3 2.5 2 4-4"/></svg><span>Trigger Status</span></button>
+<button class="page-tab" data-page="trades"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 4h2m3 0h9M3 10h2m3 0h9M3 16h2m3 0h9"/><circle cx="6.5" cy="4" r="1"/><circle cx="6.5" cy="10" r="1"/><circle cx="6.5" cy="16" r="1"/></svg><span>Trade History</span></button>
+<button class="page-tab" data-page="variants"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="4" cy="4" r="2"/><circle cx="16" cy="4" r="2"/><circle cx="4" cy="16" r="2"/><circle cx="16" cy="16" r="2"/><path d="M6 4h4a3 3 0 0 1 3 3v6a3 3 0 0 0 3 3M6 16h4"/></svg><span>Variants</span></button>
+</div>
+<div id="run-summary"><h5>Run</h5><div id="run-stats">
+<div><span>Stocks · run</span><b id="sym">–</b></div>
+<div><span>Current running time</span><b id="tcur">–</b></div>
+<div><span>Overall running time</span><b id="tall">–</b></div>
+</div></div>
+</nav>
+<main id="pages">
+<section class="page active" id="page-model">
+<div id="models-view">
+<h2>Models</h2>
+<p class="sub">Select a model to edit its risk gates, LLM settings, or prompt.</p>
+<div id="models" class="model-grid"></div></div>
+<div id="pop" class="model-editor"></div>
+</section>
 
-<div class="card"><h2>Candles (1 minute) with each model's trades</h2>
-<p class="sub">Triangle = entry (up = long, down = short), circle = exit, dashed line joins them. Colour = model. Times are UTC.
-Window <select id="win"><option value="60">60 min</option><option value="120" selected>2 hours</option><option value="240">4 hours</option><option value="720">12 hours</option></select>
-Stock <select id="csym"></select> Model <select id="who"></select></p>
+<section class="page" id="page-candles">
+<div class="card"><div class="page-head"><h2>Candles (1 minute) with each model's trades</h2>
+<div class="page-filters"><label>Window <select id="win"><option value="60">60 min</option><option value="120" selected>2 hours</option><option value="240">4 hours</option><option value="720">12 hours</option></select></label>
+<label>Stock <select id="csym"></select></label><label>Model <select id="who"></select></label></div></div>
+<p class="sub">Triangle = entry (up = long, down = short), circle = exit, dashed line joins them. Colour = model. Times are UTC.</p>
 <div class="legend" id="legend"></div><canvas id="candles" height="460"></canvas><div class="tip"></div></div>
+</section>
 
-<div class="card"><h2>Profit / loss per model (cumulative net bps, after cost)</h2>
-<p class="sub">Each step is one closed trade. Range <select id="pnlmode"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option></select></p>
-<canvas id="pnl" height="300"></canvas><div class="tip"></div></div>
-
-<div class="card"><h2>Score per model</h2>
-<p class="sub">Non-overlapping trades, net of cost, 95% day-block interval. A model is only interesting if it beats ALL baselines AND its interval stays above 0. Small samples prove nothing (SE ≈ 4 bps at 150 trades).
-Prompt version <span id="scorever"></span> <i>tick one or more: the runs written with those prompt versions are added up (the current run counts as the current version)</i></p>
+<section class="page" id="page-score">
+<div class="card"><div class="page-head"><h2>Score per model</h2><div class="page-filters">Prompt version <span id="scorever"></span></div></div>
+<p class="sub">Non-overlapping trades, net of cost, 95% day-block interval. A model is only interesting if it beats ALL baselines AND its interval stays above 0. Small samples prove nothing (SE ≈ 4 bps at 150 trades). Tick one or more prompt versions to add their runs (the current run counts as the current version).</p>
 <div class="scroll"><table id="score"></table></div></div>
+</section>
 
-<div class="card"><h2>Variants: net bps per model and stock</h2>
+<section class="page" id="page-variants">
+<div class="card"><div class="page-head"><h2>Variants: net bps per model and stock</h2><div class="page-filters">Prompt version <span id="vver"></span><label>Stock <select id="vsym"></select></label><label>Show <select id="vmet"><option value="mean">Mean net bps per trade</option><option value="total">Total net bps</option></select></label></div></div>
 <p class="sub">The SAME entries of each model, scored again with a different exit rule, net of cost. <b>Agent stop</b> (shaded) is the default and the only one the real book uses; every other column is shadow only: a fixed stop (bps), or a trailing rule that moves the stop after the trade is in profit. <span class="pos">Green</span> = positive, <span class="neg">red</span> = negative; the <b>boxed</b> cell is the best exit of that row; faded rows have fewer than 30 trades (noise). To give a model another exit later, look for one that stays best in more than one prompt version, with at least 100 trades.</p>
-<div class="opts">Prompt version <span id="vver"></span> Stock <select id="vsym"></select> Show <select id="vmet"><option value="mean">Mean net bps per trade</option><option value="total">Total net bps</option></select></div>
 <div class="scroll"><table id="variants"></table></div></div>
+</section>
 
-<div class="card"><h2>Trigger status (per model and stock)</h2>
+<section class="page" id="page-triggers">
+<div class="card"><div class="page-head"><h2>Trigger status (per model and stock)</h2><div class="page-filters"></div></div>
 <p class="sub">The first call after start is made without any condition. After that a model is called only by <b>safety</b> (maximum time without a call, and reviews of open trades) or by <b>model</b> conditions it set itself. All conditions are replaced at every call; a failed call is retried in a few minutes. There is no price-move trigger in code. Calls are counts for the current hour and the current UTC day. The first row of every model is highlighted. After a user Stop the model is not called until you press Start.</p>
 <div class="scroll"><table id="quiet"></table></div></div>
+</section>
 
-<div class="card"><h2>Trade history</h2>
-<p class="sub">Newest first. Range <select id="trange"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option></select> Model <select id="tw"></select> Stock <select id="tsym"></select> Rows <select id="tn"><option>25</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select> · open positions show unrealised bps.</p>
+<section class="page" id="page-trades">
+<div class="card"><div class="page-head"><h2>Trade history</h2><div class="page-filters"><label>Range <select id="trange"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option></select></label><label>Model <select id="tw"></select></label><label>Stock <select id="tsym"></select></label><label>Rows <select id="tn"><option>25</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select></label></div></div>
+<p class="sub">Newest first · open positions show unrealised bps.</p>
 <div class="scroll"><table id="trades"></table></div></div>
+</section>
 
-<div class="card"><h2>Model calls</h2>
-<p class="sub">Range <select id="crng"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option><option value="today">Today</option></select> · Today = the UTC day of the price feed (the API time zone), currently <b id="day"></b>. Both stocks combined.</p>
+<section class="page" id="page-calls">
+<div class="card"><div class="page-head"><h2>Model calls</h2><div class="page-filters"><label>Range <select id="crng"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option><option value="today">Today</option></select></label></div></div>
+<p class="sub">Today = the UTC day of the price feed (the API time zone), currently <b id="day"></b>. Both stocks combined.</p>
 <div class="scroll"><table id="calls"></table></div></div>
+</section>
+</main>
+<div id="model-tip" class="tip model-tip" role="tooltip"></div>
+<div id="unsaved-confirm" class="confirm-overlay" hidden>
+  <section class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-copy">
+    <h2 id="confirm-title">Changes not saved</h2>
+    <p id="confirm-copy">Your gate changes have not been saved. Continue without saving?</p>
+    <div class="confirm-actions"><button id="confirm-back">Back</button><button id="confirm-continue" class="discard">Continue</button></div>
+  </section>
+</div>
 
 <script>
 const $=id=>document.getElementById(id),css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function syncHeaderHeight(){const h=$("top").offsetHeight;if($("hpad").style.height!==h+"px")$("hpad").style.height=h+"px";document.documentElement.style.setProperty("--hh",h+"px")}
+syncHeaderHeight();addEventListener("resize",syncHeaderHeight);
 let S=null,hidden=new Set(),GSYM="";
 const names=()=>S.agents.map(a=>a.name),color=n=>{const i=names().indexOf(n);return i<0?css("--ink"):css("--s"+(i%6+1))};
 const hm=t=>new Date(t*1000).toISOString().slice(11,16),dt=t=>t?new Date(t*1000).toISOString().slice(5,16).replace("T"," "):"–";
 const f1=v=>v==null||Number.isNaN(v)?"–":v.toFixed(1),f2=v=>v==null||Number.isNaN(v)?"–":v.toFixed(2),pc=v=>v==null||Number.isNaN(v)?"–":Math.round(v*100)+"%";
 const px=v=>v==null?"–":v.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
 const cl=v=>v==null?"":v>0?"pos":v<0?"neg":"",esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const setup=(cv)=>{const dpr=devicePixelRatio||1,W=cv.clientWidth,H=+cv.dataset.h||(cv.dataset.h=cv.getAttribute("height"),+cv.dataset.h);
-  cv.width=W*dpr;cv.height=H*dpr;cv.style.height=H+"px";const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,W,H);g.font="11px system-ui";return{g,W,H}};
+const setup=(cv)=>{const dpr=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;
+  cv.width=W*dpr;cv.height=H*dpr;const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,W,H);g.font="11px system-ui";return{g,W,H}};
 const nice=(lo,hi)=>{const raw=(hi-lo)/5,mag=10**Math.floor(Math.log10(raw||1)),step=[1,2,5,10].map(m=>m*mag).find(s=>s>=raw);return step};
 
 function candles(){
@@ -146,32 +233,13 @@ function candles(){
       if(t.stop){g.globalAlpha=.5;g.beginPath();g.moveTo(xe,Y(t.stop));g.lineTo(W-R,Y(t.stop));g.stroke();g.globalAlpha=1;g.fillText("stop",W-R+6,Y(t.stop)+4)}}
     else if(t.stop){g.strokeStyle=c;g.globalAlpha=.5;g.beginPath();g.moveTo(xe,Y(t.stop));g.lineTo(W-R,Y(t.stop));g.stroke();g.globalAlpha=1;g.fillStyle=c;g.fillText("stop",W-R+6,Y(t.stop)+4)}});
   const tip=cv.nextElementSibling;
-  cv.onpointermove=e=>{const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,t=t0+(mx-L)/(W-L-R)*(t1-t0);let rows="";
+  cv.onpointermove=e=>{const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top,t=t0+(mx-L)/(W-L-R)*(t1-t0);let rows="";
     const hit=tr.filter(x=>Math.abs(x.entry_ts-t)<=90||(x.exit_ts&&Math.abs(x.exit_ts-t)<=90));
     const b=bars.reduce((a,c)=>Math.abs(c[0]-t)<Math.abs(a[0]-t)?c:a);
-    rows=`<div>${hm(b[0])} O ${px(b[1])} H ${px(b[2])} L ${px(b[3])} C ${px(b[4])}</div>`+hit.map(x=>`<div><i class="key" style="background:${color(x.agent)}"></i> ${esc(x.agent)} ${x.side} ${x.id}: ${x.exit_ts&&Math.abs(x.exit_ts-t)<=90?"exit "+px(x.exit)+" ("+f1(x.net)+" bps, "+x.reason+")":"entry "+px(x.entry)+(x.target?" → target "+px(x.target):"")}</div>`).join("");
-    tip.innerHTML=rows;tip.style.display="block";const left=mx+cv.offsetLeft+14;tip.style.left=(left+tip.offsetWidth>W?left-tip.offsetWidth-28:left)+"px";tip.style.top=(cv.offsetTop+20)+"px"};
-  cv.onpointerleave=()=>tip.style.display="none";
-}
-
-function pnl(){
-  const cv=$("pnl"),{g,W,H}=setup(cv),L=4,R=60,T=10,B=22,all=$("pnlmode").value==="all";
-  const lines=S.agents.filter(a=>!hidden.has(a.name)).map(a=>{const raw=all?[...a.pnl_history,...a.pnl_current]:a.pnl_current;let c=0;
-    return{name:a.name,pts:raw.map(p=>[p[0],c+=p[1]])}}).filter(l=>l.pts.length);
-  g.fillStyle=css("--ink2");if(!lines.length){g.fillText("No closed trades yet",12,30);return}
-  const xs=lines.flatMap(l=>l.pts.map(p=>p[0])),ys=lines.flatMap(l=>l.pts.map(p=>p[1])).concat([0]);
-  let x0=Math.min(...xs),x1=Math.max(...xs,x0+3600),lo=Math.min(...ys),hi=Math.max(...ys);const pad=(hi-lo)*.1||10;lo-=pad;hi+=pad;
-  const X=t=>L+(t-x0)/(x1-x0)*(W-L-R),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B),st=nice(lo,hi);
-  g.strokeStyle=css("--grid");for(let v=Math.ceil(lo/st)*st;v<hi;v+=st){g.beginPath();g.moveTo(L,Y(v));g.lineTo(W-R,Y(v));g.stroke();g.fillText(v.toFixed(0),W-R+6,Y(v)+4)}
-  g.strokeStyle=css("--ink2");g.beginPath();g.moveTo(L,Y(0));g.lineTo(W-R,Y(0));g.stroke();
-  const n=5;for(let i=0;i<=n;i++){const t=x0+(x1-x0)*i/n;g.fillText(dt(t),X(t)-30,H-6)}
-  lines.forEach(l=>{g.strokeStyle=color(l.name);g.lineWidth=2;g.beginPath();let y=Y(0);g.moveTo(X(l.pts[0][0]),y);
-    l.pts.forEach(p=>{g.lineTo(X(p[0]),y);y=Y(p[1]);g.lineTo(X(p[0]),y)});g.lineTo(X(x1),y);g.stroke();
-    g.fillStyle=color(l.name);g.fillText(l.name.slice(0,14)+" "+f1(l.pts[l.pts.length-1][1]),Math.min(X(x1)-110,W-R-110),Math.max(12,y-6))});
-  const tip=cv.nextElementSibling;
-  cv.onpointermove=e=>{const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,t=x0+(mx-L)/(W-L-R)*(x1-x0);
-    tip.innerHTML=`<div>${dt(t)} UTC</div>`+lines.map(l=>{let v=0;l.pts.forEach(p=>{if(p[0]<=t)v=p[1]});return`<div><i class="key" style="background:${color(l.name)}"></i> ${esc(l.name)}: <b class="${cl(v)}">${f1(v)}</b> bps</div>`}).join("");
-    tip.style.display="block";const left=mx+cv.offsetLeft+14;tip.style.left=(left+tip.offsetWidth>W?left-tip.offsetWidth-28:left)+"px";tip.style.top=(cv.offsetTop+20)+"px"};
+    rows=`<div class="tip-title">${hm(b[0])} O ${px(b[1])} H ${px(b[2])} L ${px(b[3])} C ${px(b[4])}</div>`+hit.map(x=>`<div><i class="key" style="background:${color(x.agent)}"></i> ${esc(x.agent)} ${x.side} ${x.id}: ${x.exit_ts&&Math.abs(x.exit_ts-t)<=90?"exit "+px(x.exit)+" ("+f1(x.net)+" bps, "+x.reason+")":"entry "+px(x.entry)+(x.target?" → target "+px(x.target):"")}</div>`).join("");
+    tip.innerHTML=rows;tip.style.display="block";const card=cv.closest(".card"),left=cv.offsetLeft+mx+14,top=cv.offsetTop+my+14;
+    tip.style.left=Math.max(8,Math.min(left,card.clientWidth-tip.offsetWidth-8))+"px";
+    tip.style.top=Math.max(8,Math.min(top,card.clientHeight-tip.offsetHeight-8))+"px"};
   cv.onpointerleave=()=>tip.style.display="none";
 }
 
@@ -179,23 +247,11 @@ function usdTxt(t){return t.usd==null?"–":(t.usd<0?"-":"+")+"$"+Math.abs(t.usd
 function invTxt(t){return t.inv==null?"–":"$"+t.inv.toFixed(2)+" ("+(t.lots??0.01)+")"}
 function stopTxt(t){if(t.stop_bps==null)return"–";const a=t.stop_bps.toFixed(1),f=t.stop_final;
   return f==null||Math.abs(-f-t.stop_bps)<3?a:a+" → "+(f>=0?"+":"")+f.toFixed(1)}
-function healthCell(q){const h=q.health;if(!h)return"–";
-  const chip=h.paused?`<span class="chip stp">PAUSED</span>`:h.degraded?`<span class="chip stp">DEGRADED</span>`:h.fails?`<span class="chip mid">backoff</span>`:`<span class="pos">ok</span>`;
-  return`${chip} · failures in a row: ${h.fails} · ${esc(h.paused||h.last_error||"no error")}${h.next_ok&&h.fails?" · next call "+hm(h.next_ok)+" UTC":""}`}
-
 function keyCell(q){const k=q.keys;if(!k)return"–";
-  const lb=(k.keys||[]).map(x=>esc(x.label)+(x.cooling_s?` (cooling ${Math.ceil(x.cooling_s/60)} min)`:"")).join(", ");
-  return`key ${k.slot}/${k.n}${k.cooling?` · <span class="neg">${k.cooling} cooling</span>`:""} · ${k.calls_hour} calls/h · ${k.fails_hour} failed/h`+(lb?`<br><span class="sub">keys: ${lb}</span>`:"")
-    +(q.next_wake?` · wake ${hm(q.next_wake)} UTC (${esc(q.wake_why||"")})`:"")}
+  return`key ${k.slot}/${k.n}${k.cooling?` · <span class="neg">${k.cooling} cooling</span>`:""} · ${k.calls_hour} calls/h · ${k.fails_hour} failed/h`}
 
 function tables(){
-  const A=S.agents,tot=A.reduce((s,a)=>s+a.current.total,0),openN=A.reduce((s,a)=>s+a.open,0);
-  const best=[...A].sort((a,b)=>b.current.total-a.current.total)[0];
-  $("tiles").innerHTML=[...S.symbols.map(s=>["Price · "+s,S.prices[s]!=null?px(S.prices[s]):"–","last closed minute "+(S.last_bar[s]?hm(S.last_bar[s])+" UTC":"")]),
-    ["Models",A.length,"each trades its own book, both stocks"],["Open positions",openN,"all models"],
-    ["Closed trades",A.reduce((s,a)=>s+a.current.n,0),"current run"],
-    ["Total net (all models)",f1(tot)+" bps","current run"],["Best model",best&&best.current.n?best.name:"–",best&&best.current.n?f1(best.current.total)+" bps":""]]
-    .map(([k,v,s])=>`<div class="tile"><span>${k}</span><b style="${String(v).length>12?"font-size:15px":""}">${v}</b><span>${s}</span></div>`).join("");
+  const A=S.agents;
   const scoreTable=()=>{const H=["Model","Stock","Runs","Trades","Non-overlap","Mean net bps","95% interval","t-stat","Win rate","Total bps","Worst day","Max DD","EMA/RSI base","Random base","Wait rate","JSON ok","Verdict"];
     const byStock=colOn("score",H,"Stock");
     const rows=byStock?A.flatMap(a=>Object.keys(a.score_by||{}).map(s=>({a,stock:s,r:a.score_by[s]}))):A.map(a=>({a,stock:"all stocks",r:a.score}));
@@ -206,7 +262,7 @@ function tables(){
   $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th class='l'>Condition by</th><th class='l'>Condition</th><th class='l'>Now</th><th class='l'>Needs</th><th class='l'>Status</th><th>Calls this hour</th><th>Calls today</th><th>Open trades</th><th class='l'>Agent health</th></tr>"+
     A.flatMap(a=>(a.quiet||[]).flatMap(q=>{const cs=q.agent_mode&&q.agent_mode!=="running"?[{src:"user",name:"user "+q.agent_mode,now:q.agent_mode==="cooling"&&q.cool_until?"cooling until "+hm(q.cool_until)+" UTC":"–",need:"press Start",state:q.agent_mode}]:q.conditions&&q.conditions.length?q.conditions:[{src:"code",name:q.mode==="legacy"?"legacy triggers (stretch / volatility / levels / session)":"waiting for data",now:"–",need:"–",state:"–"}];
       return cs.map((c,k)=>{const first=k===0,st=c.state||"";const hot=/^(TRIGGER|met)/.test(st);
-        return`<tr class="${first?"first":""}">${first?`<td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td>`:"<td></td><td></td>"}<td class="l">${esc(c.src)}</td><td class="l">${esc(c.name)}</td><td class="l">${esc(c.now)}</td><td class="l">${esc(c.need)}</td><td class="l ${hot?"pos":""}">${esc(st)}</td>${first?`<td>${q.calls_hour??"–"}</td><td>${q.calls_day??"–"}</td><td>${q.open??"–"}</td><td class="l">${healthCell(q)}<br>${keyCell(q)}</td>`:"<td></td><td></td><td></td><td></td>"}</tr>`})})).join("");
+        return`<tr class="${first?"first":""}">${first?`<td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(q.symbol)}</td>`:"<td></td><td></td>"}<td class="l">${esc(c.src)}</td><td class="l">${esc(c.name)}</td><td class="l">${esc(c.now)}</td><td class="l">${esc(c.need)}</td><td class="l ${hot?"pos":""}">${esc(st)}</td>${first?`<td>${q.calls_hour??"–"}</td><td>${q.calls_day??"–"}</td><td>${q.open??"–"}</td><td class="l">${keyCell(q)}</td>`:"<td></td><td></td><td></td><td></td>"}</tr>`})})).join("");
   variantsTable();
   const w=$("tw").value,ts=$("tsym").value,nr=+$("tn").value;
   const src=$("trange").value==="all"?S.trades.concat(S.trades_hist||[]):S.trades;
@@ -223,14 +279,8 @@ function whyTxt(o){const e=Object.entries(o||{}).sort((a,b)=>b[1]-a[1]).slice(0,
 function lastCalled(c){const t=c.last_called||c.last_bar;if(!t)return"–";const m=Math.max(0,Math.round((S.now-t)/60));
   return new Date(t*1000).toISOString().slice(11,19)+(c.last_called?"":" (bar)")+" · "+(m<1?"just now":m<120?m+" min ago":Math.round(m/60)+" h ago")}
 const fmtDur=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),x=s%60,p=n=>String(n).padStart(2,"0");return(d?d+"d ":"")+p(h)+":"+p(m)+":"+p(x)};
-function tick(){if(!S||!S.started)return;const cur=Date.now()/1000-S.started;$("tcur").textContent=$("hrun").textContent=fmtDur(cur);$("tall").textContent=fmtDur(cur+(S.prev_seconds||0))}
+function tick(){if(!S||!S.started)return;const cur=Date.now()/1000-S.started;$("tcur").textContent=fmtDur(cur);$("tall").textContent=fmtDur(cur+(S.prev_seconds||0))}
 $("hutc").textContent=new Date().toISOString().slice(11,19);setInterval(()=>{$("hutc").textContent=new Date().toISOString().slice(11,19)},1000);setInterval(tick,1000);
-function renderCtl(){const c=S.controls||{};$("ctl").innerHTML=Object.keys(c).map(sym=>{const st=c[sym],s=st.state,off=s==="inactive";
-  const chip=off?'<span class="chip stp">INACTIVE</span>':s==="running"?'<span class="chip run">RUNNING</span>':s==="stopping"?`<span class="chip mid">STOPPING · ${st.open} open trade(s)</span>`:s==="cooling"?`<span class="chip mid">COOLING until ${st.cool_until?hm(st.cool_until)+" UTC":"…"}</span>`:'<span class="chip stp">STOPPED</span>';
-  return`<span class="ctl${off?" off":""}"><b>${esc(sym)}</b> ${chip}${st.pending?' <i class="sub">(working…)</i>':""}<button class="go" data-a="start" data-s="${esc(sym)}" ${s==="running"||off?"disabled":""}>${s==="stopping"?"Cancel stop":"Start"}</button><button class="halt" data-a="stop" data-s="${esc(sym)}" ${s==="stopped"||s==="stopping"||off?"disabled":""}>Stop</button></span>`}).join("")+(Object.values(c).some(x=>x.state==="stopped")?'<span class="sub"> Trading stopped – press Start</span>':"")}
-$("ctl").onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)return;const sym=b.dataset.s,a=b.dataset.a;
-  if(a==="stop"&&!confirm("Stop "+sym+"?\nModels with open trades are asked how to end them (stop point, cooling time). Models with no open trade are no longer called."))return;
-  b.disabled=true;try{await fetch("/api/control",{method:"POST",body:JSON.stringify({symbol:sym,action:a})})}catch(err){}poll()};
 
 const MS={};   // multi-select dropdowns: id -> {sel:Set of ticked values, opts, key, init}
 // ---- Variants: one row per model and stock (or stocks combined), one column per exit rule, for one prompt version
@@ -281,27 +331,42 @@ function variantsTable(){
   $("variants").innerHTML=h1+h2+(body||`<tr><td class="l" colspan="${VC.length+7}">No trades in this prompt version yet.</td></tr>`)}
 $("vsym").onchange=$("vmet").onchange=()=>S&&render();
 
-// ---- Models: on / off (per model, all active stocks)
-function modelState(modes){const v=Object.values(modes);return v.includes("stopping")?"stopping":v.includes("running")?"running":v.includes("cooling")?"cooling":"stopped"}
+// ---- Model configuration buttons
 function renderModels(){const c=S.controls||{},act=Object.keys(c).filter(s=>c[s].state!=="inactive");
-  $("models").innerHTML="<tr><th class='l'>Model</th><th class='l'>Provider / model id</th><th>Status</th><th class='l'>Per stock</th><th>Open trades</th><th>Switch</th></tr>"+
-  S.agents.map(a=>{const modes={};act.forEach(s=>{const m=(c[s].agents||{})[a.name];if(m)modes[s]=m});const st=modelState(modes),on=st!=="stopped",pend=act.some(s=>c[s].pending);
-    const chip=st==="running"?'<span class="chip run">ON</span>':st==="stopping"?'<span class="chip mid">STOPPING</span>':st==="cooling"?'<span class="chip mid">COOLING</span>':'<span class="chip stp">OFF</span>';
-    const per=Object.keys(modes).map(s=>esc(s)+": "+modes[s]+((c[s].blocked||{})[a.name]?` <span class="neg">(calls paused: ${esc(c[s].blocked[a.name])})</span>`:"")).join(" · ");
-    const lbl=st==="stopping"?"Cancel stop":on?"Turn OFF":"Turn ON";
-    return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td class="l">${esc(a.provider)} / ${esc(a.model_id)}</td><td>${chip}${pend?' <i class="sub">(working…)</i>':""}</td><td class="l">${per||"–"}</td><td>${a.open}</td><td><button class="sw${st==="running"?" on":""}" data-m="${esc(a.name)}" data-a="${on&&st!=="stopping"?"stop":"start"}" data-open="${a.open}" ${a.enabled===false?'disabled title="disabled in its settings"':""}>${a.enabled===false?"Disabled":lbl}</button></td></tr>`}).join("")}
-$("models").onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)return;const m=b.dataset.m,a=b.dataset.a;
-  if(a==="stop"&&!confirm("Turn OFF "+m+"?"+(+b.dataset.open?"\nIt has "+b.dataset.open+" open trade(s): the model is asked how to end them (stop point, cooling time).":"\nIt will not be called again until you turn it on.")))return;
-  b.disabled=true;try{await fetch("/api/control",{method:"POST",body:JSON.stringify({agent:m,action:a})})}catch(err){}poll()};
+  $("models").innerHTML=S.agents.map(a=>{const modes=[];act.forEach(s=>{const m=(c[s].agents||{})[a.name];if(m)modes.push(m)});
+    const on=modes.some(m=>["running","stopping","cooling"].includes(m)),disabled=a.enabled===false;
+    const status=disabled?'<span class="chip stp">LLM OFF</span>':`<span class="chip ${on?"run":"stp"}">${on?"ON":"OFF"}</span>`;
+    const warnings=(a.quiet||[]).flatMap(q=>{const out=[];
+      if(q.block_reason)out.push(`${q.symbol}: block gate — ${q.block_reason}`);
+      if(q.health_block_reason)out.push(`${q.symbol}: health gate — ${q.health_block_reason}`);
+      const h=q.health;if(h?.paused)out.push(`${q.symbol}: health gate — ${h.paused}`);
+      else if(h?.next_ok>S.now)out.push(`${q.symbol}: health backoff until ${hm(h.next_ok)} UTC${h.last_error?` — ${h.last_error}`:""}`);
+      return out});
+    return`<button class="model-tile${P&&P.name===a.name?" sel":""}" data-m="${esc(a.name)}"${warnings.length?' aria-describedby="model-tip"':""}>
+      <span class="model-tile-head"><i class="key" style="background:${color(a.name)}"></i><b>${esc(a.name)}</b>${warnings.length?`<span class="model-warning" data-info="${esc(warnings.join("\n"))}" role="img" aria-label="Model warning">⚠</span>`:""}${status}</span>
+      <span class="model-version">risk ${esc(a.risk_version||"default")} · prompt ${esc(a.prompt_version||"")}</span>
+      <span class="model-provider">${esc(a.provider)} / ${esc(a.model_id)}</span></button>`}).join("")||'<p class="sub">No models found.</p>'}
+$("models").onclick=e=>{const b=e.target.closest("button.model-tile");if(!b)return;P&&P.name===b.dataset.m?closePop():openPop(b.dataset.m)};
+const modelTip=$("model-tip");
+function showModelTip(icon,x,y){modelTip.innerHTML=`<div class="tip-title">Model warning</div>`+icon.dataset.info.split("\n").map(s=>`<div>${esc(s)}</div>`).join("");
+  modelTip.style.display="block";const left=Math.max(8,Math.min(x+12,innerWidth-modelTip.offsetWidth-8)),top=Math.max(8,Math.min(y+12,innerHeight-modelTip.offsetHeight-8));
+  modelTip.style.left=left+"px";modelTip.style.top=top+"px"}
+$("models").onpointerover=e=>{const w=e.target.closest(".model-warning");if(w)showModelTip(w,e.clientX,e.clientY)};
+$("models").onpointermove=e=>{if(modelTip.style.display==="block"){const left=Math.max(8,Math.min(e.clientX+12,innerWidth-modelTip.offsetWidth-8)),top=Math.max(8,Math.min(e.clientY+12,innerHeight-modelTip.offsetHeight-8));modelTip.style.left=left+"px";modelTip.style.top=top+"px"}};
+$("models").onpointerout=e=>{const w=e.target.closest(".model-warning");if(w&&!w.contains(e.relatedTarget))modelTip.style.display="none"};
+$("models").onfocusin=e=>{const b=e.target.closest(".model-tile"),w=b&&b.querySelector(".model-warning");if(w){const r=w.getBoundingClientRect();showModelTip(w,r.right,r.bottom)}};
+$("models").onfocusout=e=>{if(e.target.closest(".model-tile"))modelTip.style.display="none"};
 // ---- column chooser for every table (checkbox list in column order) ----
 function colKey(id){return"cols:"+id}
 function colOn(id,hdr,name){try{const st=JSON.parse(localStorage.getItem(colKey(id))||"{}");return st.sig!==hdr.join("|")||!(st.off||[]).includes(hdr.indexOf(name))}catch(e){return true}}
 function applyCols(id){const t=$(id);if(!t||!t.rows.length)return;const hdr=[...t.rows[0].cells].map(c=>c.textContent.trim()),sig=hdr.join("|");
   let st={};try{st=JSON.parse(localStorage.getItem(colKey(id))||"{}")}catch(e){}
   if(st.sig!==sig)st={sig,off:[]};
-  const card=t.closest(".card");let menu=card.querySelector('.colmenu[data-t="'+id+'"]');
-  if(!menu){const b=document.createElement("button");b.className="colbtn";b.textContent="Columns";card.appendChild(b);
-    menu=document.createElement("div");menu.className="colmenu";menu.dataset.t=id;card.appendChild(menu);b.onclick=()=>menu.classList.toggle("open");}
+  const card=t.closest(".card"),filters=card.querySelector(".page-filters")||card.querySelector(".page-head")||card;
+  let picker=card.querySelector('.colpicker[data-t="'+id+'"]'),menu;
+  if(!picker){picker=document.createElement("details");picker.className="ms colpicker";picker.dataset.t=id;
+    picker.innerHTML="<summary>Columns</summary><div class=\"colmenu\"></div>";filters.appendChild(picker)}
+  menu=picker.querySelector(".colmenu");menu.dataset.t=id;
   if(menu.dataset.sig!==sig){menu.dataset.sig=sig;menu.innerHTML=hdr.map((h,k)=>`<label><input type="checkbox" data-k="${k}" ${st.off.includes(k)?"":"checked"}> ${esc(h||"(first column)")}</label>`).join("");
     menu.onchange=e=>{const k=+e.target.dataset.k;let s2={};try{s2=JSON.parse(localStorage.getItem(colKey(id))||"{}")}catch(x){}if(s2.sig!==sig)s2={sig,off:[]};
       s2.off=e.target.checked?s2.off.filter(x=>x!==k):[...s2.off,k];try{localStorage.setItem(colKey(id),JSON.stringify(s2))}catch(x){}applyCols(id);if(S)render()}}
@@ -318,62 +383,69 @@ function render(){
   fillSelects();
   $("legend").innerHTML=names().map(n=>`<button class="${hidden.has(n)?"off":""}" data-n="${esc(n)}"><i class="key" style="background:${color(n)}"></i>${esc(n)}</button>`).join("");
   $("sym").textContent=S.symbols.join(" + ")+" · "+S.run;
-  $("status").textContent="Updated "+new Date().toLocaleTimeString()+" · refreshes every 10 s · shadow/demo only, not financial advice";
-  renderHeader();renderCtl();renderModels();candles();pnl();tables();applyAllCols();tick();
+  renderHeader();renderModels();candles();tables();applyAllCols();tick();
 }
+$("page-nav").onclick=e=>{const b=e.target.closest(".page-tab");if(!b)return;const id=b.dataset.page;
+  document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id==="page-"+id));
+  document.querySelectorAll(".page-tab").forEach(t=>{const active=t===b;t.classList.toggle("active",active);t.setAttribute("aria-current",active?"page":"false")});
+  if(S&&S.agents.length)render()};
 $("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
-["win","who","pnlmode","tw","csym","tsym","tn","trange","crng"].forEach(i=>$(i).onchange=()=>S&&render());
+["win","who","tw","csym","tsym","tn","trange","crng"].forEach(i=>$(i).onchange=()=>S&&render());
 let UI_VER=null,reloading=false;
 function syncVersion(v){if(!v||reloading)return false;if(UI_VER===null){UI_VER=v;return false}if(v!==UI_VER){reloading=true;location.reload();return true}return false}
 async function checkVersion(){try{const r=await fetch("/api/version",{cache:"no-store"});if(!r.ok)return;const d=await r.json();syncVersion(d.version)}catch(e){}}
-async function poll(){try{const sv=MS.scorever&&MS.scorever.init?[...MS.scorever.sel].join(","):"";const r=await fetch("/api/state"+(sv?"?versions="+encodeURIComponent(sv):""),{cache:"no-store"});if(!r.ok)throw new Error(r.status);S=await r.json();if(syncVersion(S.ui_version))return;if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
+async function poll(){try{const sv=MS.scorever&&MS.scorever.init?[...MS.scorever.sel].join(","):"";const r=await fetch("/api/state"+(sv?"?versions="+encodeURIComponent(sv):""),{cache:"no-store"});if(!r.ok)throw new Error(r.status);S=await r.json();if(syncVersion(S.ui_version))return;if(!S.agents.length)return;render()}catch(e){console.error("Dashboard state refresh failed:",e)}}
 
 // ================= fixed header + per-model gate popup =================
 let G=null,P=null;   // G: /api/gates answer; P: popup state {name, draft, sel}
 const activeSyms=()=>Object.keys(S.controls||{}).filter(x=>S.controls[x].state!=="inactive");
 function renderHeader(){
-  const act=activeSyms(),st=act.map(x=>S.controls[x].state),pend=act.some(x=>S.controls[x].pending);
+  const act=activeSyms(),st=act.map(x=>S.controls[x].state);
   const g=st.includes("stopping")?"stopping":st.includes("running")?"running":st.includes("cooling")?"cooling":"stopped";
   const chip=$("gstate");chip.className="chip "+(g==="running"?"run":g==="stopped"?"stp":"mid");
   chip.textContent=g==="running"?"RUNNING":g==="stopping"?"STOPPING":g==="cooling"?"COOLING":"STOPPED";
-  $("gstart").disabled=g==="running";$("gstart").textContent=g==="stopping"?"Cancel stop":"Start";$("gstop").disabled=g==="stopped"||g==="stopping";
-  $("mbtns").innerHTML=S.agents.map(a=>{const c=S.controls||{},modes=[];act.forEach(x=>{const m=(c[x].agents||{})[a.name];if(m)modes.push(m)});
-    const on=modes.includes("running")||modes.includes("stopping")||modes.includes("cooling"),dis=a.enabled===false;
-    return`<button class="mb${on&&!dis?"":" off"}${dis?" dis":""}${P&&P.name===a.name?" sel":""}" data-m="${esc(a.name)}" title="${esc(a.provider)} / ${esc(a.model_id)}${dis?" · LLM disabled":on?" · on":" · off"}"><i class="dot" style="background:${color(a.name)}"></i>${esc(a.name)}<i class="st ${dis?"of":on?"on":"of"}">${dis?"LLM OFF":on?"ON":"OFF"}</i> <span class="ver">risk ${esc(a.risk_version||"default")} · prompt ${esc(a.prompt_version||"")}</span></button>`}).join("");
-  $("mcnt").textContent=S.agents.length;
+  const control=$("gcontrol"),canStop=g==="running"||g==="cooling";
+  control.className=canStop?"halt":"go";control.textContent=g==="stopping"?"Cancel stop":canStop?"Stop":"Start";
   {const T=S.trades||[],op=T.filter(t=>t.status==="open"),cl=T.filter(t=>t.status==="closed"),pl=T.reduce((s,t)=>s+(t.usd||0),0),e=$("hpl");
-   $("hopen").textContent=op.length;$("hclosed").textContent=cl.length;e.textContent=(pl<0?"-":pl>0?"+":"")+"$"+Math.abs(pl).toFixed(2);e.className=cl.length+op.length&&pl>0?"pos":pl<0?"neg":""}
-  const h=$("top").offsetHeight;if($("hpad").style.height!==h+"px")$("hpad").style.height=h+"px";document.documentElement.style.setProperty("--hh",h+"px");if(P)$("pop").style.top=(h+6)+"px";
+   $("hopen").textContent=op.length;$("hclosed").textContent=cl.length;e.textContent=(pl>0?"↑ ":"↓ ")+"$"+Math.abs(pl).toFixed(2);e.className=pl>0?"pos":"neg"}
+  syncHeaderHeight();
 }
 async function post(url,body){const r=await fetch(url,{method:"POST",body:JSON.stringify(body)});return r.json()}
-$("gstart").onclick=async()=>{const b=$("gstart");b.disabled=true;try{for(const s of activeSyms())await post("/api/control",{symbol:s,action:"start"})}catch(e){}poll()};
-$("gstop").onclick=async()=>{if(!confirm("Stop ALL models?\nModels with open trades are asked how to end them. Models with no open trade are no longer called."))return;
-  const b=$("gstop");b.disabled=true;try{for(const s of activeSyms())await post("/api/control",{symbol:s,action:"stop"})}catch(e){}poll()};
-$("mbtns").onclick=e=>{const b=e.target.closest("button.mb");if(!b)return;P&&P.name===b.dataset.m?closePop():openPop(b.dataset.m)};
-function setSide(on){document.body.classList.toggle("sb",on);$("msb").classList.toggle("act",on);try{localStorage.setItem("sidebar",on?"1":"0")}catch(e){}setTimeout(()=>{if(S&&S.agents.length)render()},230)}
-$("msb").onclick=()=>setSide(!document.body.classList.contains("sb"));
-{let o=false;try{o=localStorage.getItem("sidebar")==="1"}catch(e){}if(o){document.body.classList.add("sb");$("msb").classList.add("act")}}
-function closePop(){P=null;$("pop").classList.remove("open");if(S)renderHeader()}
-document.addEventListener("keydown",e=>{if(e.key==="Escape"&&P)closePop()});
-document.addEventListener("mousedown",e=>{if(P&&!$("pop").contains(e.target)&&!e.target.closest("#top")&&!e.target.closest("#side"))closePop()});
+$("gcontrol").onclick=async()=>{const b=$("gcontrol"),state=$("gstate").textContent,stop=state==="RUNNING"||state==="COOLING";
+  if(stop&&!confirm("Stop ALL models?\nModels with open trades are asked how to end them. Models with no open trade are no longer called."))return;
+  b.disabled=true;try{for(const s of activeSyms())await post("/api/control",{symbol:s,action:stop?"stop":"start"})}catch(e){}poll()};
+function closePop(){hideUnsavedConfirm();P=null;$("pop").classList.remove("open");$("models-view").hidden=false;if(S)renderModels()}
+function hasUnsavedChanges(){if(!P||!G)return false;const ag=G.agents[P.name];if(!ag)return false;
+  const note=$("pnote");return P.sel!==ag.active||Object.keys(ag.values).some(k=>String(P.draft[k])!==String(ag.values[k]))||!!(note&&note.value.trim())}
+function requestClosePop(){if(!hasUnsavedChanges()){closePop();return}
+  const dialog=$("unsaved-confirm");dialog.hidden=false;$("confirm-back").focus()}
+function hideUnsavedConfirm(){$("unsaved-confirm").hidden=true}
+$("confirm-back").onclick=()=>{hideUnsavedConfirm();$("px").focus()};
+$("confirm-continue").onclick=()=>closePop();
+$("unsaved-confirm").onclick=e=>{if(e.target===$("unsaved-confirm")){hideUnsavedConfirm();$("px").focus()}};
+document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;
+  if(!$("unsaved-confirm").hidden){hideUnsavedConfirm();$("px").focus();return}
+  if(P)requestClosePop()});
 const verLabel=(v,act)=>(v.id==="default"?"Default (config.py)":v.id+" · "+(v.ts||"").replace("T"," ").slice(0,16)+(v.note?" · "+v.note:""))+(v.id===act?"  ✓ active":"");
 async function openPop(name){
   try{const r=await fetch("/api/gates");G=await r.json()}catch(e){alert("Cannot load gates: "+e.message);return}
   const ag=G.agents[name];if(!ag)return;
   P={name,draft:{...ag.values},sel:ag.active};
-  buildPop();$("pop").classList.add("open");renderHeader();
+  buildPop();$("models-view").hidden=true;$("pop").classList.add("open");
 }
 function buildPop(){
   const ag=G.agents[P.name],groups=[...new Set(G.fields.map(f=>f.group))];
-  $("pop").innerHTML=`<button class="pclose" id="px" title="Close (Esc)">×</button><h3><i class="key" style="background:${color(P.name)}"></i> ${esc(P.name)} <span class="sub">${esc(ag.provider)} / ${esc(ag.model_id)}</span></h3>
+  const fieldHtml=f=>`<label class="fld" data-k="${f.key}" title="${esc(f.help)}"><span class="l">${esc(f.label)}</span>
+    <input data-k="${f.key}" ${f.kind==="text"?'type="text" placeholder="all day"':`type="number" min="${f.min}" max="${f.max}" step="${f.step}"`}><small></small></label>`;
+  const groupHtml=g=>`<h4>${esc(g)}</h4><div class="pg">${G.fields.filter(f=>f.group===g).map(fieldHtml).join("")}</div>`;
+  $("pop").innerHTML=`<div id="phead"><button class="pclose" id="px" title="Back to models (Esc)">Back</button><h3><i class="key" style="background:${color(P.name)}"></i> ${esc(P.name)} <span class="sub">${esc(ag.provider)} / ${esc(ag.model_id)}</span></h3>
   <div class="ptool"><button class="sw ${ag.enabled?"on":"off"}" id="pen" title="Green = LLM enabled, red = LLM disabled (click to switch)">${ag.enabled?"LLM enabled":"LLM disabled"}</button>
    <label>Prompt version <select id="ppv" title="Prompt used by this model (from its next call)">${(ag.prompt_versions||[]).map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join("")}</select></label>
    <label>Risk version <select id="pver">${ag.versions.map(v=>`<option value="${esc(v.id)}">${esc(verLabel(v,ag.active))}</option>`).join("")}</select></label>
    <input type="text" id="pnote" placeholder="note for this version (optional)" maxlength="120"><button class="save" id="psave">Save as new version</button></div>
-  <div id="pmsg" class="sub"></div>`+groups.map(g=>`<h4>${esc(g)}</h4><div class="pg">`+G.fields.filter(f=>f.group===g).map(f=>`<label class="fld" data-k="${f.key}" title="${esc(f.help)}"><span class="l">${esc(f.label)}</span>
-    <input data-k="${f.key}" ${f.kind==="text"?'type="text" placeholder="all day"':`type="number" min="${f.min}" max="${f.max}" step="${f.step}"`}><small></small></label>`).join("")+"</div>").join("");
+  <div id="pmsg" class="sub"></div></div><div id="pbelow">${groups.map(groupHtml).join("")}</div>`;
   $("pver").value=P.sel;if($("ppv"))$("ppv").value=ag.prompt_version||"";fillPop();
-  $("px").onclick=closePop;
+  $("px").onclick=requestClosePop;
   $("pver").onchange=()=>{const v=ag.versions.find(x=>x.id===$("pver").value);P.sel=v.id;P.draft={...v.values};$("pmsg").className="sub";fillPop(true)};
   $("pop").oninput=e=>{const k=e.target.dataset.k;if(!k)return;const f=G.fields.find(x=>x.key===k);P.draft[k]=f.kind==="text"?e.target.value:(e.target.value===""?NaN:Number(e.target.value));markPop()};
   $("ppv").onchange=async()=>{const v=$("ppv").value,r=await post("/api/gates",{agent:P.name,op:"prompt",version:v});if(!r.ok){msg(r.error,1);$("ppv").value=ag.prompt_version||"";return}
@@ -392,10 +464,5 @@ function markPop(){const ag=G.agents[P.name],cur=ag.values,def=ag.defaults;let n
     l.querySelector("small").textContent="default "+(def[k]===""?"all day":def[k])+(String(d)!==String(def[k])?" · changed":"")});
   const f=n?n+" unsaved change"+(n>1?"s":"")+" - press Save":P.sel!==ag.active?"Loaded "+P.sel+" - press Save to apply it":"No unsaved changes (active: "+ag.active+")";
   if(!$("pmsg").className.match(/err|okk/)||n)msg(f)}
-document.querySelectorAll(".card").forEach((c,k)=>{const h2=c.querySelector("h2");if(!h2)return;const key="min:"+h2.textContent.trim().slice(0,30);
-  const b=document.createElement("button");b.className="minbtn";b.title="Minimise / expand";
-  const set=m=>{c.classList.toggle("min",m);b.textContent=m?"+":"\u2212";try{localStorage.setItem(key,m?"1":"0")}catch(e){}};
-  let m=false;try{m=localStorage.getItem(key)==="1"}catch(e){}
-  b.onclick=()=>{set(!c.classList.contains("min"));if(S&&S.agents.length)render()};c.appendChild(b);set(m)});
 poll();setInterval(poll,10000);setInterval(checkVersion,2000);addEventListener("resize",()=>S&&S.agents.length&&render());
 </script></body></html>

@@ -259,6 +259,7 @@ class TriggerEngine:
         elif gap_left > 0:
             blocked = f"minimum gap between calls ({gap_left:.0f} min left)"
         self.status = dict(ts=str(ts), move=move, sigma=sigma, calls_hour=self.fired_hour.get(hour, 0), calls_day=used,
+                           health_block_reason=blocked,
                            cooldown_left_min=gap_left, open=len(open_positions or []),
                            conditions=self._cond_rows(ts, px, df, i, open_positions, blocked, ref))
         if wake_hits and blocked:

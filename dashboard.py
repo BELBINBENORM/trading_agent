@@ -570,7 +570,8 @@ class Hub:
                 st.update(symbol=s, max_per_hour=r.cfg.max_calls_per_hour, max_per_day=r.cfg.max_triggers_per_day,
                           mode=r.cfg.trigger_mode, window=r.cfg.move_window_min, agent_mode=getattr(r, "mode", "running"),
                           cool_until=_ep(r.cool_until) if getattr(r, "cool_until", None) is not None else None,
-                          health=r.health.snapshot() if getattr(r, "health", None) else None)
+                          health=r.health.snapshot() if getattr(r, "health", None) else None,
+                          block_reason=getattr(r, "blocked", None))
                 ks = getattr(getattr(r, "client", None), "key_status", lambda: None)()
                 wk = [w for w in getattr(r.trig, "wake", []) if w.get("at") is not None]
                 nw = min(wk, key=lambda w: w["at"]) if wk else None
