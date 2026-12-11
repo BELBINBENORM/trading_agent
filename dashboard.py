@@ -344,11 +344,15 @@ class Hub:
             self._rep[key[0]] = c = (key[1], fn())
         return c[1]
 
-    def state(self, symbol=None):
+    def state(self, symbol=None, versions=None):
+        """versions: prompt versions the Score table adds up ("unknown" = runs without a version, "__all__" = every one);
+        None = the current prompt version only"""
+        sel = {str(v) for v in versions if str(v)} if versions else {self.prompt_version}
+
         views = {symbol: self.views[symbol]} if symbol in self.views else self.views      # global Stock dropdown
         out = dict(now=time.time(), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
                    trades=[], trades_hist=[], bars={}, prices={}, last_bar={}, days={}, started=self.started,
-                   prev_seconds=self._prev_seconds(), prompt_version=self.prompt_version, variant_cols=[list(x) for x in VARIANTS], versions=[],
+                   prev_seconds=self._prev_seconds(), prompt_version=self.prompt_version, variant_cols=[list(x) for x in VARIANTS], versions=[], score_versions=sorted(sel),
                    controls={s: r.status() for s, r in self.runners.items()}, inactive=list(self.inactive))
         out["controls"].update({s: {"state": "inactive", "agents": {}, "open": 0, "cool_until": None, "pending": False}
                                 for s in self.inactive})
@@ -415,6 +419,20 @@ class Hub:
                         d[k] = list(lst) + d[k]
                 ver_base[s] = d
             ver_dec = [d for s in pastv for p in pastv[s] for d in p["decisions"]] + cur_dec
+            want = lambda ver: "__all__" in sel or ver in sel
+            cur_in = want(self.prompt_version)                 # the current run is written with the current prompt version
+            psel = {s: [p for p in past[s] if want(p.get("version") or "unknown")] for s in past}
+            sel_tr = {s: [t for p in psel[s] for t in p["trades"]] + (cur_tr[s] if cur_in else []) for s in cur_tr}
+            sel_base = {}
+            for s in cur_tr:
+                d = {k: list(v_) for k, v_ in cur_base[s].items()} if cur_in else {}
+                for p in psel[s]:
+                    for k, lst in p["base"].items():
+                        if k in BASELINES:
+                            d[k] = list(lst) + d.get(k, [])
+                sel_base[s] = d
+            sel_dec = [d for s in psel for p in psel[s] for d in p["decisions"]] + (cur_dec if cur_in else [])
+            sel_key = tuple(sorted(sel))
             all_dec = [d for s in past for p in past[s] for d in p["decisions"]] + cur_dec
             k1 = (name, "cur", tuple(cur_tr), tuple(len(x) for x in cur_tr.values()), len(cur_dec),
                   tuple(sum(len(b) for b in d.values()) for d in cur_base.values()))
@@ -423,6 +441,9 @@ class Hub:
             k3 = (name, "ver", self.prompt_version, tuple(ver_tr), tuple(len(x) for x in ver_tr.values()), len(ver_dec),
                   tuple(sum(len(b) for b in d.values()) for d in ver_base.values()))
             rep_ver = self._cached((k3[:2], k3), lambda: _combined_report(ver_tr, ver_base, ver_dec))
+            k4 = (name, "sel", sel_key, tuple(sel_tr), tuple(len(x) for x in sel_tr.values()), len(sel_dec),
+                  tuple(sum(len(b) for b in d.values()) for d in sel_base.values()))
+            rep_sel = self._cached((k4[:2], k4), lambda: _combined_report(sel_tr, sel_base, sel_dec))
             rep = self._cached((k1[:2], k1), lambda: _combined_report(cur_tr, cur_base, cur_dec))
             rep_all = self._cached((k2[:2], k2), lambda: _combined_report(all_tr, all_base, all_dec))
             for s in past:
@@ -436,7 +457,7 @@ class Hub:
                                                        usd=t.get("pnl_usd") if t.get("pnl_usd") is not None else _usd(t["net_bps"], t.get("entry_raw"), v_cfg[s]),
                                                        lots=t.get("lots", v_cfg[s].size_lots),
                                                        inv=t.get("invested_usd", _inv(t.get("entry_raw"), v_cfg[s])), status="closed", run=p["run"]))
-            rep_by, all_by, ver_by = {}, {}, {}
+            rep_by, all_by, ver_by, sel_by = {}, {}, {}, {}
             for s, v, r in runners:                      # the same scores per stock (used when the Stock column is shown)
                 d_cur = list(r.decisions)
                 d_all = [x for p in past[s] for x in p["decisions"]] + d_cur
@@ -450,6 +471,10 @@ class Hub:
                                   lambda s=s, d_ver=d_ver: _combined_report({s: ver_tr[s]}, {s: ver_base[s]}, d_ver))
                 pick = lambda z: dict(agent=z["agent"], baselines=z["baselines"], verdict=z["verdict"], wait_rate=z["wait_rate"],
                                       json_validity=z["json_validity"], decisions=z["decisions"])
+                d_sel = [x for p in psel[s] for x in p["decisions"]] + (d_cur if cur_in else [])
+                a4 = self._cached(((name, s, "sel"), (sel_key, len(sel_tr[s]), len(d_sel), nb(sel_base[s]))),
+                                  lambda s=s, d_sel=d_sel: _combined_report({s: sel_tr[s]}, {s: sel_base[s]}, d_sel))
+                sel_by[s] = dict(pick(a4), total=sum(t["net_bps"] for t in sel_tr[s]), runs=len(psel[s]) + (1 if cur_in else 0))
                 rep_by[s] = dict(pick(a1), total=sum(t["net_bps"] for t in cur_tr[s]))
                 all_by[s] = dict(pick(a2), total=sum(t["net_bps"] for t in all_tr[s]), runs=len(past[s]) + 1)
                 ver_by[s] = dict(pick(a3), total=sum(t["net_bps"] for t in ver_tr[s]), runs=len(pastv[s]) + 1)
@@ -496,6 +521,11 @@ class Hub:
                 version=dict(agent=rep_ver["agent"], baselines=rep_ver["baselines"], verdict=rep_ver["verdict"],
                              wait_rate=rep_ver["wait_rate"], json_validity=rep_ver["json_validity"],
                              decisions=rep_ver["decisions"], runs=max(len(p) for p in pastv.values()) + 1, total=tot_ver),
+                score=dict(agent=rep_sel["agent"], baselines=rep_sel["baselines"], verdict=rep_sel["verdict"],
+                           wait_rate=rep_sel["wait_rate"], json_validity=rep_sel["json_validity"], decisions=rep_sel["decisions"],
+                           runs=max((len(x) for x in psel.values()), default=0) + (1 if cur_in else 0),
+                           total=sum(t["net_bps"] for x in sel_tr.values() for t in x)),
+                score_by=sel_by,
                 current=dict(n=sum(len(x) for x in cur_tr.values()), total=tot_cur),
                 pnl_current=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for x in cur_tr.values() for t in x], key=lambda z: z[0]),
                 pnl_history=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for s in past for p in past[s] for t in p["trades"]],
@@ -516,8 +546,10 @@ class Hub:
                     path = self.path.split("?")[0]
                     if path == "/api/state":
                         from urllib.parse import parse_qs, urlparse
-                        sym = (parse_qs(urlparse(self.path).query).get("symbol") or [None])[0]
-                        body = json.dumps(_clean(hub.state(sym)), default=str, allow_nan=False).encode()
+                        q = parse_qs(urlparse(self.path).query)
+                        sym = (q.get("symbol") or [None])[0]
+                        vers = [v for v in (q.get("versions") or [""])[0].split(",") if v] or None
+                        body = json.dumps(_clean(hub.state(sym, vers)), default=str, allow_nan=False).encode()
                         kind = "application/json"
                     elif path in ("/", "/index.html"):
                         body, kind = open(WEB, "rb").read(), "text/html; charset=utf-8"

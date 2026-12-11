@@ -87,6 +87,34 @@ def usable_max_stop_bps(price: float, cfg=CFG) -> float:
     return max(cfg.min_stop_bps, min(cfg.max_stop_bps, cap))
 
 
+def min_possible_stop_bps(price: float, ctx: dict, cfg=CFG) -> float:
+    """the smallest stop (bps) the gate can end up with for ANY proposal: max(min_stop, volatility floor), capped by what the smallest lot can carry"""
+    floor = cfg.vol_stop_mult * float((ctx or {}).get("realized_vol_60m_bps") or 0.0)
+    return min(max(cfg.min_stop_bps, floor), usable_max_stop_bps(price, cfg))
+
+
+def entry_blocker(open_positions: list, state, ts, cfg, ctx: dict):
+    """Why NO new trade can be approved right now, whatever the model proposes: (code, text), or None when entries are open.
+    Same checks and order as gate() for everything that does not depend on the proposal itself (so not re-entry guard, hedge,
+    averaging down, target or stop prices)."""
+    state.roll(ts)
+    if state.s["halted"]:
+        return "daily_loss_limit", "today's loss limit is used up (resets at 00:00 UTC)"
+    if state.in_cooldown(ts):
+        return "cooldown", f"cooldown until {str(state.s.get('cooldown_until'))[11:16]} UTC (after {cfg.cooldown_after_losses} losing trades in a row)"
+    if ctx["spread_bps"] > cfg.max_spread_bps:
+        return "spread_too_wide", f"spread {ctx['spread_bps']:g} bps is above the {cfg.max_spread_bps:g} bps limit"
+    if in_news_window(ts, cfg) and not cfg.allow_news_entries:
+        return "news_window", "news window"
+    if len(open_positions) >= cfg.max_open_positions:
+        return "max_positions", f"{len(open_positions)} positions open, the maximum is {cfg.max_open_positions}"
+    lo = min_possible_stop_bps(ctx["price"], ctx, cfg)
+    left = cfg.daily_loss_limit_bps + state.s["realised_bps"] - sum(open_risk_bps(p) for p in open_positions)
+    if lo > left:
+        return "total_risk_over_limit", f"today's loss allowance left ({max(left, 0):.0f} bps) is below the smallest stop ({lo:.0f} bps)"
+    return None
+
+
 def stop_source(decision: Decision, price: float, cfg=CFG, ctx=None) -> str:
     """who set the stop: model (its own stop was used), vol_floor (volatility floor widened it), clamp (min/max limit)"""
     raw = _raw_stop_bps(decision, price, cfg)

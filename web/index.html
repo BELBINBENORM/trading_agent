@@ -34,6 +34,10 @@ tr.first td{background:var(--hl);border-top:2px solid var(--ink2)}
 .sw.on{background:var(--up);border-color:var(--up);color:#fff}.sw:disabled{opacity:.4;cursor:default}
 td.best{outline:2px solid var(--up);outline-offset:-2px;font-weight:600}td.dflt,th.dflt{background:var(--hl)}
 td.small{opacity:.55}th.grp{text-align:center;border-bottom:2px solid var(--grid);color:var(--ink)}th.grp+th.grp,td.gs{border-left:2px solid var(--grid)}
+.ms{position:relative;display:inline-block}.ms summary{cursor:pointer;border:1px solid var(--grid);border-radius:6px;padding:2px 10px;background:var(--surface);list-style:none;user-select:none}
+.ms summary::-webkit-details-marker{display:none}.ms summary:after{content:" ▾";color:var(--ink2)}
+.msbox{position:absolute;z-index:30;left:0;top:calc(100% + 4px);min-width:200px;max-height:280px;overflow:auto;background:var(--surface);border:1px solid var(--grid);border-radius:8px;padding:6px 12px;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.msbox label{display:block;white-space:nowrap;padding:2px 0;cursor:pointer}
 .opts{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin:4px 0 8px}.why{white-space:normal;max-width:260px;text-align:left;font-size:12px}
 </style></head><body>
 <h1>Trading agents <span id="sym" class="sub"></span></h1>
@@ -57,12 +61,12 @@ Stock <select id="csym"></select> Model <select id="who"></select></p>
 
 <div class="card"><h2>Score per model</h2>
 <p class="sub">Non-overlapping trades, net of cost, 95% day-block interval. A model is only interesting if it beats ALL baselines AND its interval stays above 0. Small samples prove nothing (SE ≈ 4 bps at 150 trades).
-Range <select id="scoremode"><option value="cur">Current run</option><option value="all">Overall (all history + current run)</option><option value="ver" id="scorever">Current prompt version only</option></select></p>
+Prompt version <span id="scorever"></span> <i>tick one or more: the runs written with those prompt versions are added up (the current run counts as the current version)</i></p>
 <div class="scroll"><table id="score"></table></div></div>
 
 <div class="card"><h2>Variants: net bps per model and stock</h2>
 <p class="sub">The SAME entries of each model, scored again with a different exit rule, net of cost. <b>Agent stop</b> (shaded) is the default and the only one the real book uses; every other column is shadow only: a fixed stop (bps), or a trailing rule that moves the stop after the trade is in profit. <span class="pos">Green</span> = positive, <span class="neg">red</span> = negative; the <b>boxed</b> cell is the best exit of that row; faded rows have fewer than 30 trades (noise). To give a model another exit later, look for one that stays best in more than one prompt version, with at least 100 trades.</p>
-<div class="opts">Prompt version <select id="vver"></select> Stock <select id="vsym"></select> Show <select id="vmet"><option value="mean">Mean net bps per trade</option><option value="total">Total net bps</option></select></div>
+<div class="opts">Prompt version <span id="vver"></span> Stock <select id="vsym"></select> Show <select id="vmet"><option value="mean">Mean net bps per trade</option><option value="total">Total net bps</option></select></div>
 <div class="scroll"><table id="variants"></table></div></div>
 
 <div class="card"><h2>Trigger status (per model and stock)</h2>
@@ -164,14 +168,13 @@ function tables(){
     ["Closed trades",A.reduce((s,a)=>s+a.current.n,0),"current run"],
     ["Total net (all models)",f1(tot)+" bps","current run"],["Best model",best&&best.current.n?best.name:"–",best&&best.current.n?f1(best.current.total)+" bps":""]]
     .map(([k,v,s])=>`<div class="tile"><span>${k}</span><b style="${String(v).length>12?"font-size:15px":""}">${v}</b><span>${s}</span></div>`).join("");
-  const scoreTable=(get,extra,by)=>{const H=["Model","Stock",...(extra?["Runs"]:[]),"Trades","Non-overlap","Mean net bps","95% interval","t-stat","Win rate","Total bps","Worst day","Max DD","EMA/RSI base","Random base","Wait rate","JSON ok","Verdict"];
-    const byStock=colOn("score",H,"Stock"),src=a=>by?a[by]:(extra?a.overall_by:a.report_by);
-    const rows=byStock?A.flatMap(a=>Object.keys(src(a)||{}).map(s=>({a,stock:s,r:src(a)[s]}))):A.map(a=>({a,stock:"all stocks",r:get(a)}));
-    return"<tr>"+H.map(x=>x==="Verdict"?"<th class='l'>Verdict</th>":"<th>"+x+"</th>").join("")+"</tr>"+rows.map(({a,stock,r})=>{const g=r.agent,b=r.baselines,tot=(extra||byStock)?r.total:a.current.total;
-      return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(stock)}</td>${extra?`<td>${r.runs}</td>`:""}<td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("")};
-  const sm=$("scoremode").value;
-  $("scorever").textContent="Current prompt version only ("+(S.prompt_version||"?")+")";
-  $("score").innerHTML=sm==="all"?scoreTable(a=>a.overall,true,"overall_by"):sm==="ver"?scoreTable(a=>a.version,true,"version_by"):scoreTable(a=>a.report,false,"report_by");
+  const scoreTable=()=>{const H=["Model","Stock","Runs","Trades","Non-overlap","Mean net bps","95% interval","t-stat","Win rate","Total bps","Worst day","Max DD","EMA/RSI base","Random base","Wait rate","JSON ok","Verdict"];
+    const byStock=colOn("score",H,"Stock");
+    const rows=byStock?A.flatMap(a=>Object.keys(a.score_by||{}).map(s=>({a,stock:s,r:a.score_by[s]}))):A.map(a=>({a,stock:"all stocks",r:a.score}));
+    return"<tr>"+H.map(x=>x==="Verdict"?"<th class='l'>Verdict</th>":"<th>"+x+"</th>").join("")+"</tr>"+rows.map(({a,stock,r})=>{const g=r.agent,b=r.baselines,tot=r.total;
+      return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(stock)}</td><td>${r.runs}</td><td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("")};
+  msInit("scorever",verOpts(),()=>[S.prompt_version],()=>poll());
+  $("score").innerHTML=scoreTable();
   $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th class='l'>Condition by</th><th class='l'>Condition</th><th class='l'>Now</th><th class='l'>Needs</th><th class='l'>Status</th><th>Calls this hour</th><th>Calls today</th><th>Open trades</th><th class='l'>Agent health</th></tr>"+
     A.flatMap(a=>(a.quiet||[]).flatMap(q=>{const cs=q.agent_mode&&q.agent_mode!=="running"?[{src:"user",name:"user "+q.agent_mode,now:q.agent_mode==="cooling"&&q.cool_until?"cooling until "+hm(q.cool_until)+" UTC":"–",need:"press Start",state:q.agent_mode}]:q.conditions&&q.conditions.length?q.conditions:[{src:"code",name:q.mode==="legacy"?"legacy triggers (stretch / volatility / levels / session)":"waiting for data",now:"–",need:"–",state:"–"}];
       return cs.map((c,k)=>{const first=k===0,st=c.state||"";const hot=/^(TRIGGER|met)/.test(st);
@@ -201,25 +204,42 @@ $("ctl").onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)
   if(a==="stop"&&!confirm("Stop "+sym+"?\nModels with open trades are asked how to end them (stop point, cooling time). Models with no open trade are no longer called."))return;
   b.disabled=true;try{await fetch("/api/control",{method:"POST",body:JSON.stringify({symbol:sym,action:a})})}catch(err){}poll()};
 
+const MS={};   // multi-select dropdowns: id -> {sel:Set of ticked values, opts, key, init}
 // ---- Variants: one row per model and stock (or stocks combined), one column per exit rule, for one prompt version
 function vCombine(cells){const out={mfe:[0,0],mae:[0,0]};
   (S.variant_cols||[]).forEach(([k])=>{let n=0,t=0;cells.forEach(c=>{const x=c&&c[k];if(x){n+=x.n;t+=x.total}});out[k]={n,total:t,mean:n?t/n:null}});
   cells.forEach(c=>{if(!c)return;["mfe","mae"].forEach(m=>{out[m][0]+=c[m][0];out[m][1]+=c[m][1]})});return out}
+function verOpts(){const cur=S.prompt_version;
+  return[...(S.versions||[])].sort((x,y)=>y.localeCompare(x,undefined,{numeric:true})).map(v=>[v,(v==="unknown"?"unknown (runs without a version)":v)+(v===cur?" (current)":"")])}
+function msInit(id,opts,defFn,onChange){const el=$(id),m=MS[id]||(MS[id]={sel:new Set(),key:"",init:false,opts});
+  m.opts=opts;const key=opts.map(o=>o[0]).join("|"),def=()=>new Set(defFn(opts).filter(v=>opts.some(o=>o[0]===v)).concat(opts.length&&!defFn(opts).length?[opts[0][0]]:[]));
+  if(!m.init){m.init=true;m.sel=def()}
+  m.sel=new Set([...m.sel].filter(v=>opts.some(o=>o[0]===v)));if(!m.sel.size&&opts.length)m.sel=def();
+  if(m.key!==key){m.key=key;
+    el.innerHTML='<details class="ms"><summary></summary><div class="msbox"><label><input type="checkbox" data-v="__all__"> <b>All versions</b></label>'+opts.map(([v,l])=>`<label><input type="checkbox" data-v="${esc(v)}"> ${esc(l)}</label>`).join("")+"</div></details>";
+    el.querySelector(".msbox").onchange=e=>{const v=e.target.dataset.v;
+      if(v==="__all__")m.sel=e.target.checked?new Set(m.opts.map(o=>o[0])):def();
+      else{e.target.checked?m.sel.add(v):m.sel.delete(v);if(!m.sel.size)m.sel=def()}
+      msSync(id);onChange()}}
+  msSync(id)}
+function msSync(id){const m=MS[id],el=$(id);if(!el||!el.firstChild)return;
+  el.querySelectorAll("input").forEach(i=>{i.checked=i.dataset.v==="__all__"?m.sel.size===m.opts.length&&m.opts.length>0:m.sel.has(i.dataset.v)});
+  const n=m.sel.size,names=[...m.sel].sort((x,y)=>y.localeCompare(x,undefined,{numeric:true}));
+  el.querySelector("summary").textContent=!n?"none":n===m.opts.length&&n>1?`All versions (${n})`:n<=3?names.join(", "):`${n} versions`}
+document.addEventListener("click",e=>{document.querySelectorAll("details.ms[open]").forEach(d=>{if(!d.contains(e.target))d.open=false})});
 function variantsTable(){
-  const VC=S.variant_cols||[],vs=S.versions||[],cur=S.prompt_version,sel=$("vver");
-  const key=vs.join()+"|"+cur+"|"+S.symbols.join();
-  if(sel.dataset.k!==key){const old=sel.value,first=!sel.dataset.k;sel.dataset.k=key;
-    sel.innerHTML='<option value="__all__">All versions</option>'+vs.map(v=>`<option value="${esc(v)}">${esc(v==="unknown"?"unknown version (old runs)":v)}${v===cur?" (current)":""}</option>`).join("");
-    const has=v=>S.agents.some(a=>{const c=((a.variants_v||{})[v]||{});return Object.values(c).some(x=>x.none&&x.none.n)});
-    sel.value=old&&[...sel.options].some(o=>o.value===old)?old:(has(cur)?cur:"__all__");
-    const vsy=$("vsym"),o2=vsy.value;vsy.innerHTML='<option value="each">Each stock</option><option value="all">All stocks combined</option>'+S.symbols.map(s=>`<option value="${esc(s)}">${esc(s)} only</option>`).join("");
+  const VC=S.variant_cols||[],cur=S.prompt_version,A=S.agents;
+  const has=v=>A.some(a=>{const c=(a.variants_v||{})[v]||{};return Object.values(c).some(x=>x.none&&x.none.n)});
+  msInit("vver",verOpts(),o=>has(cur)?[cur]:o.map(x=>x[0]),()=>render());
+  const vsy=$("vsym"),skey=S.symbols.join();
+  if(vsy.dataset.k!==skey){const o2=vsy.value;vsy.dataset.k=skey;vsy.innerHTML='<option value="each">Each stock</option><option value="all">All stocks combined</option>'+S.symbols.map(s=>`<option value="${esc(s)}">${esc(s)} only</option>`).join("");
     if(o2&&[...vsy.options].some(o=>o.value===o2))vsy.value=o2}
-  const ver=sel.value||"__all__",sm=$("vsym").value,met=$("vmet").value;
+  const chosen=[...(MS.vver?MS.vver.sel:[])],sm=vsy.value,met=$("vmet").value;
   const rows=[];
-  S.agents.forEach(a=>{const vv=(a.variants_v||{})[ver]||{},syms=S.symbols.filter(s=>vv[s]);
-    if(sm==="each")syms.forEach(s=>rows.push({a,stock:s,c:vv[s]}));
-    else if(sm==="all"){if(syms.length)rows.push({a,stock:syms.length>1?"all stocks":syms[0],c:vCombine(syms.map(s=>vv[s]))})}
-    else if(vv[sm])rows.push({a,stock:sm,c:vv[sm]})});
+  A.forEach(a=>{const vv=a.variants_v||{},cellsFor=s=>chosen.map(v=>(vv[v]||{})[s]).filter(Boolean),syms=S.symbols.filter(s=>cellsFor(s).length);
+    if(sm==="each")syms.forEach(s=>rows.push({a,stock:s,c:vCombine(cellsFor(s))}));
+    else if(sm==="all"){if(syms.length)rows.push({a,stock:syms.length>1?"all stocks":syms[0],c:vCombine(syms.flatMap(cellsFor))})}
+    else if(syms.includes(sm))rows.push({a,stock:sm,c:vCombine(cellsFor(sm))})});
   const groups=[];VC.forEach(x=>{const g=groups[groups.length-1];g&&g.n===x[2]?g.c++:groups.push({n:x[2],c:1})});
   const val=x=>x&&x.n?(met==="mean"?x.mean:x.total):null;
   let h1="<tr><th class='l' rowspan='2'>Model</th><th class='l' rowspan='2'>Stock</th><th rowspan='2'>Trades</th>"+groups.map(g=>`<th class="grp${g.n==="Default"?" dflt":""}" colspan="${g.c}">${esc(g.n)}</th>`).join("")+"<th rowspan='2' class='l'>Best exit</th><th rowspan='2'>Best vs agent stop (bps/trade)</th><th rowspan='2'>Avg MFE</th><th rowspan='2'>Avg MAE</th></tr>";
@@ -231,7 +251,7 @@ function variantsTable(){
       return`<td class="${cls}" title="${esc(l)}: total ${f1(x&&x.total)} bps · mean ${f2(x&&x.mean)} · ${x?x.n:0} trades">${v==null?"–":met==="mean"?f2(v):f1(v)}</td>`}).join("");
     return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(stock)}</td><td>${d.n}</td>${cells}<td class="l">${bl?(best==="none"?"Agent stop (default)":esc(bl[2]+" "+bl[1])):"–"}</td><td class="${cl(delta)}">${delta==null?"–":(delta>0?"+":"")+f2(delta)}</td><td>${c.mfe[1]?f1(c.mfe[0]/c.mfe[1]):"–"}</td><td>${c.mae[1]?f1(c.mae[0]/c.mae[1]):"–"}</td></tr>`}).join("");
   $("variants").innerHTML=h1+h2+(body||`<tr><td class="l" colspan="${VC.length+7}">No trades in this prompt version yet.</td></tr>`)}
-$("vver").onchange=$("vsym").onchange=$("vmet").onchange=()=>S&&render();
+$("vsym").onchange=$("vmet").onchange=()=>S&&render();
 
 // ---- Models: on / off (per model, all active stocks)
 function modelState(modes){const v=Object.values(modes);return v.includes("stopping")?"stopping":v.includes("running")?"running":v.includes("cooling")?"cooling":"stopped"}
@@ -239,7 +259,7 @@ function renderModels(){const c=S.controls||{},act=Object.keys(c).filter(s=>c[s]
   $("models").innerHTML="<tr><th class='l'>Model</th><th class='l'>Provider / model id</th><th>Status</th><th class='l'>Per stock</th><th>Open trades</th><th>Switch</th></tr>"+
   S.agents.map(a=>{const modes={};act.forEach(s=>{const m=(c[s].agents||{})[a.name];if(m)modes[s]=m});const st=modelState(modes),on=st!=="stopped",pend=act.some(s=>c[s].pending);
     const chip=st==="running"?'<span class="chip run">ON</span>':st==="stopping"?'<span class="chip mid">STOPPING</span>':st==="cooling"?'<span class="chip mid">COOLING</span>':'<span class="chip stp">OFF</span>';
-    const per=Object.keys(modes).map(s=>esc(s)+": "+modes[s]).join(" · ");
+    const per=Object.keys(modes).map(s=>esc(s)+": "+modes[s]+((c[s].blocked||{})[a.name]?` <span class="neg">(calls paused: ${esc(c[s].blocked[a.name])})</span>`:"")).join(" · ");
     const lbl=st==="stopping"?"Cancel stop":on?"Turn OFF":"Turn ON";
     return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td class="l">${esc(a.provider)} / ${esc(a.model_id)}</td><td>${chip}${pend?' <i class="sub">(working…)</i>':""}</td><td class="l">${per||"–"}</td><td>${a.open}</td><td><button class="sw${st==="running"?" on":""}" data-m="${esc(a.name)}" data-a="${on&&st!=="stopping"?"stop":"start"}" data-open="${a.open}">${lbl}</button></td></tr>`}).join("")}
 $("models").onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)return;const m=b.dataset.m,a=b.dataset.a;
@@ -274,8 +294,8 @@ function render(){
   renderCtl();renderModels();candles();pnl();tables();applyAllCols();tick();
 }
 $("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
-["win","who","pnlmode","tw","scoremode","csym","tsym","tn","trange","crng"].forEach(i=>$(i).onchange=()=>S&&render());
-async function poll(){try{const r=await fetch("/api/state");if(!r.ok)throw new Error(r.status);S=await r.json();if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
+["win","who","pnlmode","tw","csym","tsym","tn","trange","crng"].forEach(i=>$(i).onchange=()=>S&&render());
+async function poll(){try{const sv=MS.scorever&&MS.scorever.init?[...MS.scorever.sel].join(","):"";const r=await fetch("/api/state"+(sv?"?versions="+encodeURIComponent(sv):""));if(!r.ok)throw new Error(r.status);S=await r.json();if(!S.agents.length){$("status").textContent="Waiting for the first bars…";return}render()}catch(e){$("status").textContent="Cannot reach run_shadow.py. Is it running with --dashboard? ("+e.message+")"}}
 document.querySelectorAll(".card").forEach((c,k)=>{const h2=c.querySelector("h2");if(!h2)return;const key="min:"+h2.textContent.trim().slice(0,30);
   const b=document.createElement("button");b.className="minbtn";b.title="Minimise / expand";
   const set=m=>{c.classList.toggle("min",m);b.textContent=m?"+":"\u2212";try{localStorage.setItem(key,m?"1":"0")}catch(e){}};

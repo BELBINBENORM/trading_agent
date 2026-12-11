@@ -97,3 +97,83 @@ def test_key_pool_lists_labels_and_key_ignore_removes_one(monkeypatch):
     assert [k.label for k in build_keys(cfg, {}, "GEMINI_API_KEY")] == ["1_GEMINI_API_KEY", "2_GEMINI_API_KEY", "GEMINI_API_KEY"]
     monkeypatch.setenv("KEY_IGNORE", "GEMINI_API_KEY")
     assert [k.label for k in build_keys(cfg, {}, "GEMINI_API_KEY")] == ["1_GEMINI_API_KEY", "2_GEMINI_API_KEY"]
+
+
+# ---------------------------------------------------------------- p4.9: NEW_ENTRIES, paused calls, version multi-select
+def _risk_inputs(tmp_path):
+    from risk import DailyState
+    cfg = replace(CFG, contract_size=1.0, risk_per_trade_usd=1e6, state_dir=str(tmp_path))
+    ts = pd.Timestamp("2026-12-11 10:00", tz="UTC")
+    return cfg, ts, DailyState(cfg, path=str(tmp_path / "d.json")), {"price": 90000.0, "spread_bps": 3.0}
+
+
+def test_entry_blocker_agrees_with_the_gate(tmp_path):
+    from agent import Decision
+    from risk import entry_blocker, gate
+    cfg, ts, st, ctx = _risk_inputs(tmp_path)
+    d = Decision(action="long", confidence=0.6, invalidation_price=90000.0 * 0.995, target_price=90000.0 * 1.006, thesis="t")
+    assert entry_blocker([], st, ts, cfg, ctx) is None and gate(d, ctx, [], st, ts, cfg)[0] is True
+    st.s["realised_bps"] = -(cfg.daily_loss_limit_bps - cfg.min_stop_bps + 5)           # less than one minimum stop of allowance left
+    code, text = entry_blocker([], st, ts, cfg, ctx)
+    assert code == "total_risk_over_limit" and "smallest stop" in text
+    assert gate(d, ctx, [], st, ts, cfg)[1] == "total_risk_over_limit"
+    st.s["realised_bps"] = 0.0
+    st.s["cooldown_until"] = (ts + pd.Timedelta(minutes=20)).isoformat()
+    assert entry_blocker([], st, ts, cfg, ctx)[0] == "cooldown" and gate(d, ctx, [], st, ts, cfg)[1] == "cooldown"
+    assert entry_blocker([], st, ts + pd.Timedelta(minutes=21), cfg, ctx) is None
+
+
+def test_limits_tell_the_model_when_entries_are_blocked(tmp_path):
+    from data import mt5_feed
+    from context import build_context
+    h, m, cfg, _ = _hub(tmp_path, agents=(("a", "stub", "x"),))
+    r = m.agents["a"]
+    df = mt5_feed.synthetic(days=1, seed=5)
+    ctx = build_context(df, len(df) - 1, [], r.cfg)
+    ne = r._limits(ctx, df.index[-1])["NEW_ENTRIES"]
+    assert ne["allowed"] is True and "blocked_by" not in ne
+    assert ne["min_target_bps"] == max(r.cfg.min_target_bps, r.cfg.min_reward_risk * ne["min_stop_bps"]) >= 8
+    r.state.s["cooldown_until"] = (df.index[-1] + pd.Timedelta(minutes=30)).isoformat()
+    ne = r._limits(ctx, df.index[-1])["NEW_ENTRIES"]
+    assert ne["allowed"] is False and ne["blocked_by"].startswith("cooldown until")
+
+
+def test_no_model_call_while_no_trade_could_be_approved(tmp_path):
+    from data import mt5_feed
+    h, m, cfg, _ = _hub(tmp_path, agents=(("a", "stub", "x"),))
+    r = m.agents["a"]
+    r._cmd = "start"
+    df = mt5_feed.synthetic(days=2, seed=5)
+    m.handle_commands(df)
+    calls = []
+    real = r._run_call
+    r._run_call = lambda *a, **k: (calls.append(a[1]), real(*a, **k))[1]
+    r.state.s["cooldown_until"] = (df.index[-1] + pd.Timedelta(days=2)).isoformat()      # blocked for the whole test
+    for i in range(1500, len(df)):
+        r.step(df, i)
+    assert calls == [] and r.blocked and "cooldown" in r.blocked and m.status()["blocked"]["a"] == r.blocked
+    r.cfg = replace(r.cfg, skip_blocked_calls=False)                                      # switch off: the model is called again
+    for i in range(len(df) - 200, len(df)):
+        r.step(df, i)
+    assert calls
+
+
+def test_score_adds_up_the_ticked_prompt_versions(tmp_path):
+    from data import mt5_feed
+    h, m, cfg, _ = _hub(tmp_path, agents=(("a", "stub", "x"),))
+    r = m.agents["a"]
+    r._cmd = "start"
+    df = mt5_feed.synthetic(days=3, seed=5)
+    m.handle_commands(df)
+    for i in range(1500, len(df)):
+        m.step(df, i)
+    h.update(cfg.symbol, df)
+    cur = h.prompt_version
+    a = h.state()["agents"][0]
+    assert a["score"]["agent"]["n_trades_all"] == len(r.agent_book.trades) > 0 and a["score"]["runs"] == 1
+    assert h.state()["score_versions"] == [cur]
+    other = h.state(None, ["p0.0"])
+    assert other["agents"][0]["score"]["agent"]["n_trades_all"] == 0 and other["score_versions"] == ["p0.0"]
+    both = h.state(None, [cur, "p0.0"])["agents"][0]
+    assert both["score"]["agent"]["n_trades_all"] == len(r.agent_book.trades) and both["score_by"][cfg.symbol]["runs"] == 1
+    assert h.state(None, ["__all__"])["agents"][0]["score"]["total"] == a["score"]["total"]

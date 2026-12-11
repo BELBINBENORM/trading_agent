@@ -82,7 +82,7 @@ def test_gate_returns_lots_and_rejects_min_lot(tmp_path):
 
 def test_prompt_p45_rules_and_per_symbol_cost():
     import agent
-    assert PROMPT_VERSION == "p4.7"
+    assert PROMPT_VERSION == "p4.9"
     class C:                                                        # minimal client: captures the system prompt
         cfg = replace(CFG, round_trip_cost_bps=4.2)
         seen = ""
@@ -93,7 +93,7 @@ def test_prompt_p45_rules_and_per_symbol_cost():
     ctx = {"price": 90000.0, "stretch_bps_ema100": 1.0, "rsi14": 50, "volatility_pctile": 50, "volatility_state": "normal",
            "spread_bps": 3.0, "spread_state": "normal", "session": "asia", "c1m": [[0, 0, 0, 0]], "c5m": [[0, 0, 0, 0]], "guide": []}
     agent.decide(C(), ctx, [], ["first_call"], symbol="BTCUSD#")
-    assert "about 4.2 bps per round trip" in C.seen and "Closing early realises" in C.seen and "max 3" in C.seen
+    assert "about 4.2 bps per round trip" in C.seen and "Closing early realises" in C.seen and "Maximum 3" in C.seen and "NEW_ENTRIES" in C.seen
     assert "trail" not in C.seen.lower().replace("trailing history", "") and "PRICE_LEVELS" in C.seen and "TRACK_RECORD" in C.seen
     u = agent.build_user_prompt(ctx, [], ["first_call"])
     assert '"rsi14"' not in u.split("FACTS_JSON:")[1].split("\n")[0]       # no duplicate of the SUMMARY facts

@@ -82,6 +82,7 @@ class ShadowRunner:
         self.variant_books = {k: Book() for k in (*self.variant_stops, *self.variant_trails)}
         self.closed_pending = []                 # trades closed by code that still need their closed_<id> call
         self.retry_seq, self._stop_pending, self._retry_delay_s = 0, False, None
+        self.blocked = None                      # text while model calls are paused because no new trade could be approved
         self.health = Health(cfg)
         self.rng = np.random.default_rng(cfg.shadow_seed)
         self.decisions, self.pid, self.meta = [], 0, {"model_id": cfg.model_id, "prompt_version": PROMPT_VERSION}
@@ -99,9 +100,21 @@ class ShadowRunner:
         except Exception:
             p["_path"] = None
 
-    def _limits(self, ctx):
+    def _new_entries(self, ctx, ts):
+        """NEW_ENTRIES block of LIMITS: can a new trade be approved at all right now, and the smallest stop / target code accepts"""
+        c, px = self.cfg, ctx["price"]
+        lo, hi = risk.min_possible_stop_bps(px, ctx, c), risk.usable_max_stop_bps(px, c)
+        blk = risk.entry_blocker(self.agent_book.open, self.state, ts, c, ctx) if ts is not None else None
+        out = {"allowed": blk is None, "min_stop_bps": round(lo, 1), "max_stop_bps": round(hi, 1),
+               "min_target_bps": round(max(c.min_target_bps, c.min_reward_risk * lo), 1)}
+        if blk:
+            out["blocked_by"] = blk[1]
+        return out
+
+    def _limits(self, ctx, ts=None):
         s = self.state.s
         return {"open_positions": len(self.agent_book.open), "max_open_positions": self.cfg.max_open_positions,
+                "NEW_ENTRIES": self._new_entries(ctx, ts),
                 "daily_loss_left_bps": round(self.cfg.daily_loss_limit_bps + s["realised_bps"], 1),
                 "trading_halted": s["halted"], "cooldown_until": s["cooldown_until"],
                 "spread_bps": ctx["spread_bps"], "max_spread_bps": self.cfg.max_spread_bps,
@@ -345,7 +358,7 @@ class ShadowRunner:
             if note:
                 self.retry_seq += 1
             plan, meta = decide(self.client, ctx, self.agent_book.open, names, symbol=self.cfg.symbol,
-                                wake=self.trig.wake, limits=self._limits(ctx), stop_request=stopping,
+                                wake=self.trig.wake, limits=self._limits(ctx, ts), stop_request=stopping,
                                 losses=self._losses(), form=self._form(), retry_error=note, retry_n=self.retry_seq)
             if (plan.valid_json or attempt > self.cfg.retry_now or not self._retryable(plan.error)
                     or self.health.fails > 0 or time.time() - t_step > self.cfg.llm_max_seconds_per_step):
@@ -431,12 +444,33 @@ class ShadowRunner:
         if self._stop_pending and self.mode == "stopping":
             return self._stop_call(df, i)
         ctx = build_context(df, i, self.agent_book.open, self.cfg)
+        if self.cfg.skip_blocked_calls and self._skip_blocked(ctx, ts):
+            return
         names = self.trig.check(df, i, ctx, self.agent_book.open)
         if self.closed_pending:
             names = self.trig.closed_call(ts, ctx, self.closed_pending, float(bar["close"]), names)
             self.closed_pending = []
         if names:
             self._run_call(df, i, ctx, names)
+
+    SKIP_BLOCKS = ("daily_loss_limit", "cooldown", "total_risk_over_limit")
+
+    def _skip_blocked(self, ctx, ts):
+        """True = do not call the model on this bar: code could not approve ANY new trade right now (cooldown, today's loss
+        allowance used up) and nothing is open, so a call could only ask for an entry that is rejected. With an open trade the
+        model is called as before (it manages the trade). Trades and results are identical; only wasted calls disappear."""
+        if self.agent_book.open:
+            self.blocked = None
+            return False
+        b = risk.entry_blocker(self.agent_book.open, self.state, ts, self.cfg, ctx)
+        if b is None or b[0] not in self.SKIP_BLOCKS:
+            self.blocked = None
+            return False
+        self.closed_pending.clear()          # a closed_<id> call could only ask for a re-entry that code would reject
+        if self.blocked != b[1]:
+            print(f"[{self.agent}/{self.cfg.symbol}] new entries blocked: {b[1]}; model calls paused until it clears", flush=True)
+        self.blocked = b[1]
+        return True
 
     def finish(self):
         rep = build_report(self.run_id, self.agent_book.trades,
@@ -496,7 +530,8 @@ class MultiShadowRunner:
         state = ("stopping" if "stopping" in vals else "running" if "running" in vals
                  else "cooling" if "cooling" in vals else "stopped")
         cool = [r.cool_until for r in self.agents.values() if r.cool_until is not None]
-        return {"state": state, "agents": modes, "open": sum(len(r.agent_book.open) for r in self.agents.values()),
+        return {"state": state, "agents": modes, "blocked": {n: r.blocked for n, r in self.agents.items() if r.blocked},
+                "open": sum(len(r.agent_book.open) for r in self.agents.values()),
                 "cool_until": int(max(cool).value // 10 ** 9) if cool else None,
                 "pending": any(r._cmd for r in self.agents.values())}
 

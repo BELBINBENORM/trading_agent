@@ -40,7 +40,7 @@ ACTIVE_SYMBOLS, INACTIVE_SYMBOLS = _load_symbol_status()
 # API-key env prefix per symbol: 1_GROQ_API_KEY (BTCUSD#), 2_GROQ_API_KEY (GOLD24-7.i#). Legacy "<SYMBOL>_GROQ_API_KEY" names still work.
 SYMBOL_KEY_PREFIX = {"BTCUSD#": os.getenv("BTCUSD_KEY_PREFIX", "1"), "GOLD24-7.i#": os.getenv("GOLD_KEY_PREFIX", "2")}
 
-PROMPT_VERSION = "p4.8"
+PROMPT_VERSION = "p4.9"     # p4.9: NEW_ENTRIES in LIMITS + a rule that explains it (see agent.py)
 
 
 def _load_agents_from_env():
@@ -184,6 +184,7 @@ class Config:
     degraded_after: int = 5                # failed calls in a row -> DEGRADED: no calls except one probe every probe_min
     probe_min: int = 30                    # probe interval when DEGRADED, and pause interval after 401 / 402 / 403 (key or credit problem)
     max_retry_after_s: float = 3600.0      # upper limit for a Retry-After wait
+    skip_blocked_calls: bool = os.getenv("SKIP_BLOCKED_CALLS", "1") != "0"   # no model call while code could not approve ANY new trade anyway (cooldown / daily loss used up) and nothing is open
     closed_call_max_age_min: int = 30      # a closed_<id> call that could not be made (agent backing off) is dropped after N minutes
     stop_cooldown_min: int = 15            # default cooling time after a user Stop when the model gives none
 
