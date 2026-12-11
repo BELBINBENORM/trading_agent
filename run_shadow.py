@@ -95,7 +95,7 @@ class ShadowRunner:
         self.blocked = None                      # text while model calls are paused because no new trade could be approved
         self.health = Health(cfg)
         self.rng = np.random.default_rng(cfg.shadow_seed)
-        self.decisions, self.pid, self.meta = [], 0, {"model_id": cfg.model_id, "prompt_version": PROMPT_VERSION}
+        self.decisions, self.pid, self.meta = [], 0, {"model_id": cfg.model_id, "prompt_version": self.gates.prompt_version or PROMPT_VERSION}
         if not self.enabled:
             self.mode = "stopped"
         self._push_cfg()
@@ -104,6 +104,11 @@ class ShadowRunner:
     @property
     def enabled(self):
         return self.gates.enabled
+
+    @property
+    def prompt_version(self):
+        """prompt version of THIS model (chosen in the dashboard popup; empty = config.PROMPT_VERSION)"""
+        return self.gates.prompt_version or PROMPT_VERSION
 
     def _push_cfg(self):
         """hand the current cfg to every part that reads gate values (takes effect from the next bar)"""
@@ -399,7 +404,7 @@ class ShadowRunner:
                 self.retry_seq += 1
             plan, meta = decide(self.client, ctx, self.agent_book.open, names, symbol=self.cfg.symbol,
                                 wake=self.trig.wake, limits=self._limits(ctx, ts), stop_request=stopping,
-                                losses=self._losses(), form=self._form(), retry_error=note, retry_n=self.retry_seq)
+                                losses=self._losses(), form=self._form(), retry_error=note, retry_n=self.retry_seq, prompt_version=self.prompt_version)
             if (plan.valid_json or attempt > self.cfg.retry_now or not self._retryable(plan.error)
                     or self.health.fails > 0 or time.time() - t_step > self.cfg.llm_max_seconds_per_step):
                 break

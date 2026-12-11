@@ -148,8 +148,17 @@ class GateStore:
     def values(self):
         return self.get(self.active_id)
 
+    @property
+    def prompt_version(self):
+        """prompt version chosen for THIS model in the dashboard ("" = the default prompt of config.PROMPT_VERSION)"""
+        return str(self.d.get("prompt_version") or "")
+
+    def set_prompt_version(self, vid):
+        self.d["prompt_version"] = str(vid or "")
+        self._save()
+
     def view(self):
-        return {"enabled": self.enabled, "active": self.active_id, "defaults": defaults(self.base), "values": self.values(),
+        return {"enabled": self.enabled, "prompt_version": self.prompt_version, "active": self.active_id, "defaults": defaults(self.base), "values": self.values(),
                 "versions": [{"id": "default", "ts": None, "note": "defaults from config.py", "values": defaults(self.base)}]
                 + [{"id": v["id"], "ts": v["ts"], "note": v.get("note", ""), "values": {**defaults(self.base), **v["values"]}}
                    for v in reversed(self.d["versions"])]}

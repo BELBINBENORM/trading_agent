@@ -47,6 +47,15 @@ td.small{opacity:.55}th.grp{text-align:center;border-bottom:2px solid var(--grid
 .mb{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 12px;font-weight:600;transition:opacity .2s}
 .mb.off{opacity:.38}.mb.sel{outline:2px solid var(--s1);opacity:1}.mb .ver{font-weight:400;font-size:11px;color:var(--ink2)}.mb.dis{text-decoration:line-through}
 .mb i.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+#side{position:fixed;right:0;bottom:0;top:var(--hh,90px);width:250px;z-index:45;background:var(--surface);border-left:1px solid var(--grid);box-shadow:-2px 0 10px #0002;padding:10px;overflow-y:auto;transform:translateX(102%);transition:transform .2s}
+body.sb #side{transform:none}#side h5{margin:2px 4px 8px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+#side .info{border:1px solid var(--grid);border-radius:10px;padding:8px 10px;margin:0 0 12px;font-size:12px}#side .info div{display:flex;justify-content:space-between;gap:8px;padding:2px 0}#mbtns{display:flex;flex-direction:column;gap:6px}#mbtns .mb{font:inherit;border:1px solid var(--grid);background:var(--surface);color:var(--ink);cursor:pointer}#mbtns .mb{display:flex;width:100%;border-radius:10px;padding:7px 10px;justify-content:flex-start;text-align:left;flex-wrap:wrap;gap:2px 6px}
+#mbtns .mb .ver{flex-basis:100%;padding-left:15px}#mbtns .mb i.st{margin-left:auto;font-style:normal;font-size:10px;font-weight:700;border-radius:999px;padding:1px 7px;border:1px solid}
+#mbtns .mb i.st.on{color:var(--up);border-color:var(--up)}#mbtns .mb i.st.of{color:var(--dn);border-color:var(--dn)}
+#hstats{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;font-variant-numeric:tabular-nums}#hstats b{font-weight:600}#msb{margin-left:auto;display:inline-flex;align-items:center;gap:6px}#msb.act{border-color:var(--s1)!important;outline:1px solid var(--s1)}
+@media (min-width:1100px){body{transition:padding-left .2s}body.sb{padding-right:266px;max-width:none}}
+#pop .sw.on{background:var(--up);border-color:var(--up);color:#fff}#pop .sw.off{background:var(--dn);border-color:var(--dn);color:#fff}
+#pop .sw{font-weight:700;min-width:120px}
 #pop{position:fixed;left:50%;transform:translateX(-50%);z-index:60;width:min(980px,96vw);max-height:calc(100vh - 150px);overflow:auto;background:var(--surface);border:1px solid var(--grid);border-radius:12px;box-shadow:0 10px 40px #0005;padding:14px 16px;display:none}
 #pop.open{display:block}#pop h3{margin:0;font-size:16px}#pop h4{margin:14px 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
 .ptool{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:10px 0 2px}.ptool input[type=text]{flex:1;min-width:140px}
@@ -58,11 +67,10 @@ td.small{opacity:.55}th.grp{text-align:center;border-bottom:2px solid var(--grid
 .pclose{float:right;font-size:18px!important;line-height:1;padding:0 9px!important}#pmsg{font-size:12px}#pmsg.err{color:var(--dn)}#pmsg.okk{color:var(--up)}
 </style></head><body>
 <header id="top"><div class="in">
-<div class="hrow"><b class="brand">Trading Agent</b><span id="gstate" class="chip stp">…</span><button class="go" id="gstart">Start</button><button class="halt" id="gstop">Stop</button><span class="sub" id="sym"></span></div>
-<div class="hrow" id="mbtns"></div></div></header><div id="hpad"></div>
+<div class="hrow"><b class="brand">Trading Agent</b><span id="gstate" class="chip stp">…</span><button class="go" id="gstart">Start</button><button class="halt" id="gstop">Stop</button><span id="hstats"><span>Open: <b id="hopen">0</b></span><span>Closed: <b id="hclosed">0</b></span><span>P/L: <b id="hpl">$0.00</b></span><span>UTC <b id="hutc">–</b></span><span>Running <b id="hrun">–</b></span></span><button id="msb" title="Show / hide the side panel">Models ☰ <span class="chip" id="mcnt">0</span></button></div></div></header><div id="hpad"></div>
+<aside id="side"><h5>Run</h5><div class="info"><div><span>Stocks · run</span><b id="sym">–</b></div><div><span>Current running time</span><b id="tcur">–</b></div><div><span>Overall running time</span><b id="tall">–</b></div></div><h5>Models <span class="sub">(click one: risk gates · LLM · prompt)</span></h5><div id="mbtns"></div></aside>
 <div id="pop"></div>
 <p class="sub" id="status">Loading…</p>
-<div class="bar"><span class="t">Current run: <b id="tcur">–</b></span><span class="t">Overall running time: <b id="tall">–</b></span></div>
 <div class="bar" id="ctl"></div>
 <div class="card"><h2>Models: on / off</h2>
 <p class="sub">Every model starts <b>OFF</b> (also after each restart of run_shadow.py). Turn a model ON to start its calls, OFF to stop it: with an open trade it is first asked how to end it (as with Stop). A switch acts on every active stock; the Start / Stop buttons above act on all models of one stock.</p>
@@ -215,8 +223,8 @@ function whyTxt(o){const e=Object.entries(o||{}).sort((a,b)=>b[1]-a[1]).slice(0,
 function lastCalled(c){const t=c.last_called||c.last_bar;if(!t)return"–";const m=Math.max(0,Math.round((S.now-t)/60));
   return new Date(t*1000).toISOString().slice(11,19)+(c.last_called?"":" (bar)")+" · "+(m<1?"just now":m<120?m+" min ago":Math.round(m/60)+" h ago")}
 const fmtDur=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),x=s%60,p=n=>String(n).padStart(2,"0");return(d?d+"d ":"")+p(h)+":"+p(m)+":"+p(x)};
-function tick(){if(!S||!S.started)return;const cur=Date.now()/1000-S.started;$("tcur").textContent=fmtDur(cur);$("tall").textContent=fmtDur(cur+(S.prev_seconds||0))}
-setInterval(tick,1000);
+function tick(){if(!S||!S.started)return;const cur=Date.now()/1000-S.started;$("tcur").textContent=$("hrun").textContent=fmtDur(cur);$("tall").textContent=fmtDur(cur+(S.prev_seconds||0))}
+$("hutc").textContent=new Date().toISOString().slice(11,19);setInterval(()=>{$("hutc").textContent=new Date().toISOString().slice(11,19)},1000);setInterval(tick,1000);
 function renderCtl(){const c=S.controls||{};$("ctl").innerHTML=Object.keys(c).map(sym=>{const st=c[sym],s=st.state,off=s==="inactive";
   const chip=off?'<span class="chip stp">INACTIVE</span>':s==="running"?'<span class="chip run">RUNNING</span>':s==="stopping"?`<span class="chip mid">STOPPING · ${st.open} open trade(s)</span>`:s==="cooling"?`<span class="chip mid">COOLING until ${st.cool_until?hm(st.cool_until)+" UTC":"…"}</span>`:'<span class="chip stp">STOPPED</span>';
   return`<span class="ctl${off?" off":""}"><b>${esc(sym)}</b> ${chip}${st.pending?' <i class="sub">(working…)</i>':""}<button class="go" data-a="start" data-s="${esc(sym)}" ${s==="running"||off?"disabled":""}>${s==="stopping"?"Cancel stop":"Start"}</button><button class="halt" data-a="stop" data-s="${esc(sym)}" ${s==="stopped"||s==="stopping"||off?"disabled":""}>Stop</button></span>`}).join("")+(Object.values(c).some(x=>x.state==="stopped")?'<span class="sub"> Trading stopped – press Start</span>':"")}
@@ -309,7 +317,7 @@ function fillSelects(){const cur=["who","tw","csym","tsym"].map(i=>$(i).value),k
 function render(){
   fillSelects();
   $("legend").innerHTML=names().map(n=>`<button class="${hidden.has(n)?"off":""}" data-n="${esc(n)}"><i class="key" style="background:${color(n)}"></i>${esc(n)}</button>`).join("");
-  $("sym").textContent=S.symbols.join(" + ")+" · run "+S.run;
+  $("sym").textContent=S.symbols.join(" + ")+" · "+S.run;
   $("status").textContent="Updated "+new Date().toLocaleTimeString()+" · refreshes every 10 s · shadow/demo only, not financial advice";
   renderHeader();renderCtl();renderModels();candles();pnl();tables();applyAllCols();tick();
 }
@@ -328,17 +336,23 @@ function renderHeader(){
   $("gstart").disabled=g==="running";$("gstart").textContent=g==="stopping"?"Cancel stop":"Start";$("gstop").disabled=g==="stopped"||g==="stopping";
   $("mbtns").innerHTML=S.agents.map(a=>{const c=S.controls||{},modes=[];act.forEach(x=>{const m=(c[x].agents||{})[a.name];if(m)modes.push(m)});
     const on=modes.includes("running")||modes.includes("stopping")||modes.includes("cooling"),dis=a.enabled===false;
-    return`<button class="mb${on&&!dis?"":" off"}${dis?" dis":""}${P&&P.name===a.name?" sel":""}" data-m="${esc(a.name)}" title="${esc(a.provider)} / ${esc(a.model_id)}${dis?" · LLM disabled":on?" · on":" · off"}"><i class="dot" style="background:${color(a.name)}"></i>${esc(a.name)} <span class="ver">${esc(a.risk_version||"")}</span></button>`}).join("");
-  const h=$("top").offsetHeight;if($("hpad").style.height!==h+"px")$("hpad").style.height=h+"px";if(P)$("pop").style.top=(h+6)+"px";
+    return`<button class="mb${on&&!dis?"":" off"}${dis?" dis":""}${P&&P.name===a.name?" sel":""}" data-m="${esc(a.name)}" title="${esc(a.provider)} / ${esc(a.model_id)}${dis?" · LLM disabled":on?" · on":" · off"}"><i class="dot" style="background:${color(a.name)}"></i>${esc(a.name)}<i class="st ${dis?"of":on?"on":"of"}">${dis?"LLM OFF":on?"ON":"OFF"}</i> <span class="ver">risk ${esc(a.risk_version||"default")} · prompt ${esc(a.prompt_version||"")}</span></button>`}).join("");
+  $("mcnt").textContent=S.agents.length;
+  {const T=S.trades||[],op=T.filter(t=>t.status==="open"),cl=T.filter(t=>t.status==="closed"),pl=T.reduce((s,t)=>s+(t.usd||0),0),e=$("hpl");
+   $("hopen").textContent=op.length;$("hclosed").textContent=cl.length;e.textContent=(pl<0?"-":pl>0?"+":"")+"$"+Math.abs(pl).toFixed(2);e.className=cl.length+op.length&&pl>0?"pos":pl<0?"neg":""}
+  const h=$("top").offsetHeight;if($("hpad").style.height!==h+"px")$("hpad").style.height=h+"px";document.documentElement.style.setProperty("--hh",h+"px");if(P)$("pop").style.top=(h+6)+"px";
 }
 async function post(url,body){const r=await fetch(url,{method:"POST",body:JSON.stringify(body)});return r.json()}
 $("gstart").onclick=async()=>{const b=$("gstart");b.disabled=true;try{for(const s of activeSyms())await post("/api/control",{symbol:s,action:"start"})}catch(e){}poll()};
 $("gstop").onclick=async()=>{if(!confirm("Stop ALL models?\nModels with open trades are asked how to end them. Models with no open trade are no longer called."))return;
   const b=$("gstop");b.disabled=true;try{for(const s of activeSyms())await post("/api/control",{symbol:s,action:"stop"})}catch(e){}poll()};
 $("mbtns").onclick=e=>{const b=e.target.closest("button.mb");if(!b)return;P&&P.name===b.dataset.m?closePop():openPop(b.dataset.m)};
+function setSide(on){document.body.classList.toggle("sb",on);$("msb").classList.toggle("act",on);try{localStorage.setItem("sidebar",on?"1":"0")}catch(e){}setTimeout(()=>{if(S&&S.agents.length)render()},230)}
+$("msb").onclick=()=>setSide(!document.body.classList.contains("sb"));
+{let o=false;try{o=localStorage.getItem("sidebar")==="1"}catch(e){}if(o){document.body.classList.add("sb");$("msb").classList.add("act")}}
 function closePop(){P=null;$("pop").classList.remove("open");if(S)renderHeader()}
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&P)closePop()});
-document.addEventListener("mousedown",e=>{if(P&&!$("pop").contains(e.target)&&!e.target.closest("#top"))closePop()});
+document.addEventListener("mousedown",e=>{if(P&&!$("pop").contains(e.target)&&!e.target.closest("#top")&&!e.target.closest("#side"))closePop()});
 const verLabel=(v,act)=>(v.id==="default"?"Default (config.py)":v.id+" · "+(v.ts||"").replace("T"," ").slice(0,16)+(v.note?" · "+v.note:""))+(v.id===act?"  ✓ active":"");
 async function openPop(name){
   try{const r=await fetch("/api/gates");G=await r.json()}catch(e){alert("Cannot load gates: "+e.message);return}
@@ -349,15 +363,18 @@ async function openPop(name){
 function buildPop(){
   const ag=G.agents[P.name],groups=[...new Set(G.fields.map(f=>f.group))];
   $("pop").innerHTML=`<button class="pclose" id="px" title="Close (Esc)">×</button><h3><i class="key" style="background:${color(P.name)}"></i> ${esc(P.name)} <span class="sub">${esc(ag.provider)} / ${esc(ag.model_id)}</span></h3>
-  <div class="ptool"><button class="sw${ag.enabled?" on":""}" id="pen">${ag.enabled?"LLM enabled":"LLM disabled"}</button>
-   <label>Version <select id="pver">${ag.versions.map(v=>`<option value="${esc(v.id)}">${esc(verLabel(v,ag.active))}</option>`).join("")}</select></label>
+  <div class="ptool"><button class="sw ${ag.enabled?"on":"off"}" id="pen" title="Green = LLM enabled, red = LLM disabled (click to switch)">${ag.enabled?"LLM enabled":"LLM disabled"}</button>
+   <label>Prompt version <select id="ppv" title="Prompt used by this model (from its next call)">${(ag.prompt_versions||[]).map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join("")}</select></label>
+   <label>Risk version <select id="pver">${ag.versions.map(v=>`<option value="${esc(v.id)}">${esc(verLabel(v,ag.active))}</option>`).join("")}</select></label>
    <input type="text" id="pnote" placeholder="note for this version (optional)" maxlength="120"><button class="save" id="psave">Save as new version</button></div>
   <div id="pmsg" class="sub"></div>`+groups.map(g=>`<h4>${esc(g)}</h4><div class="pg">`+G.fields.filter(f=>f.group===g).map(f=>`<label class="fld" data-k="${f.key}" title="${esc(f.help)}"><span class="l">${esc(f.label)}</span>
     <input data-k="${f.key}" ${f.kind==="text"?'type="text" placeholder="all day"':`type="number" min="${f.min}" max="${f.max}" step="${f.step}"`}><small></small></label>`).join("")+"</div>").join("");
-  $("pver").value=P.sel;fillPop();
+  $("pver").value=P.sel;if($("ppv"))$("ppv").value=ag.prompt_version||"";fillPop();
   $("px").onclick=closePop;
   $("pver").onchange=()=>{const v=ag.versions.find(x=>x.id===$("pver").value);P.sel=v.id;P.draft={...v.values};$("pmsg").className="sub";fillPop(true)};
   $("pop").oninput=e=>{const k=e.target.dataset.k;if(!k)return;const f=G.fields.find(x=>x.key===k);P.draft[k]=f.kind==="text"?e.target.value:(e.target.value===""?NaN:Number(e.target.value));markPop()};
+  $("ppv").onchange=async()=>{const v=$("ppv").value,r=await post("/api/gates",{agent:P.name,op:"prompt",version:v});if(!r.ok){msg(r.error,1);$("ppv").value=ag.prompt_version||"";return}
+    G=r.gates;buildPop();msg("Prompt "+v+" is used by "+P.name+" from its next call",0,1);poll()};
   $("pen").onclick=async()=>{const on=!ag.enabled;if(!on&&!confirm("Disable "+P.name+"?\nIt is stopped (open trades are wound down) and cannot be started until you enable it again."))return;
     const r=await post("/api/gates",{agent:P.name,op:on?"enable":"disable"});if(!r.ok)return msg(r.error,1);G=r.gates;buildPop();msg(on?"LLM enabled":"LLM disabled",0,1);poll()};
   $("psave").onclick=async()=>{const note=$("pnote").value||(P.sel!==ag.active?"copy of "+P.sel:"");$("psave").disabled=true;

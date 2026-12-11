@@ -21,6 +21,7 @@ import store
 from baselines import BASELINES
 
 from config import CFG, PROMPT_VERSION
+from agent import PROMPTS
 from report import _verdict, day_block_bootstrap, non_overlapping
 
 # Variants view: key in the baseline-trades file / variant books -> (label, group). "none" = the agent's real trades (the default).
@@ -345,11 +346,12 @@ class Hub:
             for name, r in v.agents.items():
                 if name not in out:
                     r.gates.load()
-                    out[name] = dict(r.gates.view(), model_id=r.cfg.model_id, provider=r.cfg.provider)
+                    out[name] = dict(r.gates.view(), model_id=r.cfg.model_id, provider=r.cfg.provider,
+                                     prompt_version=r.prompt_version, prompt_versions=list(PROMPTS))
         return {"fields": gates.schema(), "agents": out}
 
     def gates_op(self, req):
-        """req: {agent, op: save | select | enable | disable, values, note, version}"""
+        """req: {agent, op: save | select | enable | disable | prompt, values, note, version}"""
         agent, op = req.get("agent"), req.get("op")
         rs = self._runners_of(agent)
         if not rs:
@@ -362,6 +364,12 @@ class Hub:
             err = None if g.select(str(req.get("version"))) else "unknown version"
         elif op in ("enable", "disable"):
             g.set_enabled(op == "enable")
+        elif op == "prompt":                      # prompt version of this model (takes effect from its next call)
+            pv = str(req.get("version") or "")
+            if pv not in PROMPTS:
+                err = "unknown prompt version"
+            else:
+                g.set_prompt_version(pv)
         else:
             err = "unknown op"
         if err:
@@ -432,6 +440,7 @@ class Hub:
             if not runners:
                 continue
             r0 = runners[0][2]
+            cur_pv = getattr(r0, "prompt_version", None) or self.prompt_version      # this model's own prompt version
             cur_tr = {s: list(r.agent_book.trades) for s, v, r in runners}
             cur_base = {s: {k: list(b.trades) for k, b in r.base_books.items() if k != "always_wait"} for s, v, r in runners}
             cur_dec = [d for s, v, r in runners for d in list(r.decisions)]
@@ -447,7 +456,7 @@ class Hub:
                         d.setdefault(k, [])
                         d[k] = list(lst) + d[k]
                 all_base[s] = d
-            pastv = {s: Dashboard.same_version(past[s], self.prompt_version) for s in past}     # current prompt version only
+            pastv = {s: Dashboard.same_version(past[s], cur_pv) for s in past}     # current prompt version only
             ver_tr = {s: [t for p in pastv[s] for t in p["trades"]] + cur_tr[s] for s in cur_tr}
             ver_base = {}
             for s in cur_tr:
@@ -461,7 +470,7 @@ class Hub:
                 ver_base[s] = d
             ver_dec = [d for s in pastv for p in pastv[s] for d in p["decisions"]] + cur_dec
             want = lambda ver: "__all__" in sel or ver in sel
-            cur_in = want(self.prompt_version)                 # the current run is written with the current prompt version
+            cur_in = want(cur_pv)                 # the current run is written with the current prompt version
             psel = {s: [p for p in past[s] if want(p.get("version") or "unknown")] for s in past}
             sel_tr = {s: [t for p in psel[s] for t in p["trades"]] + (cur_tr[s] if cur_in else []) for s in cur_tr}
             sel_base = {}
@@ -479,10 +488,10 @@ class Hub:
                   tuple(sum(len(b) for b in d.values()) for d in cur_base.values()))
             k2 = (name, "all", tuple(all_tr), tuple(len(x) for x in all_tr.values()), len(all_dec),
                   tuple(sum(len(b) for b in d.values()) for d in all_base.values()))
-            k3 = (name, "ver", self.prompt_version, tuple(ver_tr), tuple(len(x) for x in ver_tr.values()), len(ver_dec),
+            k3 = (name, "ver", cur_pv, tuple(ver_tr), tuple(len(x) for x in ver_tr.values()), len(ver_dec),
                   tuple(sum(len(b) for b in d.values()) for d in ver_base.values()))
             rep_ver = self._cached((k3[:2], k3), lambda: _combined_report(ver_tr, ver_base, ver_dec))
-            k4 = (name, "sel", sel_key, tuple(sel_tr), tuple(len(x) for x in sel_tr.values()), len(sel_dec),
+            k4 = (name, "sel", sel_key, cur_pv, tuple(sel_tr), tuple(len(x) for x in sel_tr.values()), len(sel_dec),
                   tuple(sum(len(b) for b in d.values()) for d in sel_base.values()))
             rep_sel = self._cached((k4[:2], k4), lambda: _combined_report(sel_tr, sel_base, sel_dec))
             rep = self._cached((k1[:2], k1), lambda: _combined_report(cur_tr, cur_base, cur_dec))
@@ -508,12 +517,12 @@ class Hub:
                 a2 = self._cached(((name, s, "all"), (len(all_tr[s]), len(d_all), nb(all_base[s]))),
                                   lambda s=s, d_all=d_all: _combined_report({s: all_tr[s]}, {s: all_base[s]}, d_all))
                 d_ver = [x for p in pastv[s] for x in p["decisions"]] + d_cur
-                a3 = self._cached(((name, s, "ver"), (self.prompt_version, len(ver_tr[s]), len(d_ver), nb(ver_base[s]))),
+                a3 = self._cached(((name, s, "ver"), (cur_pv, len(ver_tr[s]), len(d_ver), nb(ver_base[s]))),
                                   lambda s=s, d_ver=d_ver: _combined_report({s: ver_tr[s]}, {s: ver_base[s]}, d_ver))
                 pick = lambda z: dict(agent=z["agent"], baselines=z["baselines"], verdict=z["verdict"], wait_rate=z["wait_rate"],
                                       json_validity=z["json_validity"], decisions=z["decisions"])
                 d_sel = [x for p in psel[s] for x in p["decisions"]] + (d_cur if cur_in else [])
-                a4 = self._cached(((name, s, "sel"), (sel_key, len(sel_tr[s]), len(d_sel), nb(sel_base[s]))),
+                a4 = self._cached(((name, s, "sel"), (sel_key, cur_pv, len(sel_tr[s]), len(d_sel), nb(sel_base[s]))),
                                   lambda s=s, d_sel=d_sel: _combined_report({s: sel_tr[s]}, {s: sel_base[s]}, d_sel))
                 sel_by[s] = dict(pick(a4), total=sum(t["net_bps"] for t in sel_tr[s]), runs=len(psel[s]) + (1 if cur_in else 0))
                 rep_by[s] = dict(pick(a1), total=sum(t["net_bps"] for t in cur_tr[s]))
@@ -532,7 +541,7 @@ class Hub:
                     b.setdefault("none", []).extend(p["trades"])
                     for key, _l, _g in VARIANTS[1:]:
                         b.setdefault(key, []).extend(p["base"].get(key, []))
-                b = bk.setdefault(self.prompt_version, {})      # the current run is written with the current prompt version
+                b = bk.setdefault(cur_pv, {})      # the current run is written with the current prompt version
                 b.setdefault("none", []).extend(cur_tr[s_])
                 for key, _l, _g in VARIANTS[1:]:
                     vb = getattr(r_, "variant_books", {}).get(key)
@@ -553,7 +562,7 @@ class Hub:
                 quiet.append(st)
             out["agents"].append(dict(
                 name=name, model_id=r0.cfg.model_id, provider=r0.cfg.provider,
-                enabled=r0.enabled, risk_version=r0.gates.active_id,
+                enabled=r0.enabled, risk_version=r0.gates.active_id, prompt_version=cur_pv,
                 open=sum(len(r.agent_book.open) for s, v, r in runners),
                 report=dict(agent=rep["agent"], baselines=rep["baselines"], verdict=rep["verdict"],
                             wait_rate=rep["wait_rate"], json_validity=rep["json_validity"], decisions=rep["decisions"]),

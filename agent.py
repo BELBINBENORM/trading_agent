@@ -4,11 +4,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+import os
 from config import CFG, PROMPT_VERSION
 from context import facts_sentence
 from llm_client import LLMClient
 
-SYSTEM_PROMPT = """You are a cautious BTCUSD trading agent. You manage ALL decisions for this market yourself: when to open, when to close, and when to be called again. Horizon: 10 minutes to 2 hours.
+_RAW_PROMPT = """You are a cautious BTCUSD trading agent. You manage ALL decisions for this market yourself: when to open, when to close, and when to be called again. Horizon: 10 minutes to 2 hours.
 You keep no memory between calls. Every call carries everything you need: why you were called, candles, your open trades with the reason each was opened, their targets, stops and expected close times, the full review log of each open trade, and the wake conditions you set earlier.
 Why you are called (CALL_REASON): first_call (the program just started: look at the candles and decide freely), wake_* (a condition YOU set came true), adverse / overdue / scheduled (safety reviews of an open trade: it went against you, passed its expected time, or the check you asked for), heartbeat (safety: you were not called for HEARTBEAT_MIN minutes), closed_<id> (code closed your trade <id> by stop, target or time: the notes give why, the exit price, the result and how far price moved since; decide whether to re-enter the same direction, reverse, or wait).
 There is NO price-move trigger in code. YOU decide when to be called, only through wake_when. Your old conditions are cleared at every call, so set the full new set each time. If you set none, you are only called by the HEARTBEAT_MIN-minute heartbeat, by reviews of open trades, and by closed_<id> calls.
@@ -38,10 +39,33 @@ Schema:
  "next_check_min":5,"cooldown_min":15}
 Use "trades":[] when nothing is open."""
 
-SYSTEM_PROMPT = SYSTEM_PROMPT.replace("CHECK_MIN", f"{CFG.next_check_min_min:g}").replace("CHECK_MAX", f"{CFG.next_check_max_min:g}").replace(
+def _render(text):
+    """fill the config placeholders of a prompt template (same for the built-in prompt and for prompts/<version>.txt)"""
+    return text.replace("CHECK_MIN", f"{CFG.next_check_min_min:g}").replace("CHECK_MAX", f"{CFG.next_check_max_min:g}").replace(
     "WAKE_MAX", f"{CFG.wake_max_conditions:g}").replace("HEARTBEAT_MIN", f"{CFG.heartbeat_min:g}").replace(
     "REENTRY_RULE", f"After {CFG.reentry_stopouts} losing stop-outs in the same direction within {CFG.reentry_window_min} minutes, "
     f"a new trade in that direction needs confidence >= {CFG.reentry_min_conf:g} and a thesis that says what changed; otherwise code rejects it.")
+
+
+SYSTEM_PROMPT = _render(_RAW_PROMPT)
+
+
+def _load_prompts():
+    """{version id: system prompt}. The built-in prompt is PROMPT_VERSION. More versions: put a text file prompts/<version>.txt
+    (same placeholders as the built-in prompt: BTCUSD, COST_BPS, CHECK_MIN ...) next to this file; its name is the version id."""
+    out = {PROMPT_VERSION: SYSTEM_PROMPT}
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
+    try:
+        for fn in sorted(os.listdir(d)):
+            if fn.endswith(".txt"):
+                with open(os.path.join(d, fn), encoding="utf-8") as f:
+                    out[fn[:-4]] = _render(f.read())
+    except OSError:
+        pass
+    return out
+
+
+PROMPTS = _load_prompts()
 
 VALID_ACTIONS = {"long", "short", "wait", "close", "update", "hold"}
 WAKE_TYPES = {"price_above", "price_below", "move_bps", "trade_pnl_below_bps", "trade_pnl_above_bps",
@@ -272,7 +296,7 @@ def parse_plan(text: str, open_ids=()) -> Plan:
 
 
 def decide(client: LLMClient, ctx, open_positions, triggers, symbol="BTCUSD", wake=None, limits=None, stop_request=False,
-           losses=None, form=None, retry_error=None, retry_n=0):
+           losses=None, form=None, retry_error=None, retry_n=0, prompt_version=None):
     """Returns (Plan, meta). meta has model_id, latency, error, prompt_version and, for diagnosis, raw (first 300 chars of the
     answer), http_body, finish_reason, retry_after_s. A retry (retry_error given) never repeats the first prompt:
     it carries the previous error and uses temperature retry_temperature."""
@@ -283,10 +307,11 @@ def decide(client: LLMClient, ctx, open_positions, triggers, symbol="BTCUSD", wa
         temp = CFG.retry_temperature
     ccfg = getattr(client, "cfg", None)
     cost = getattr(ccfg, "round_trip_cost_bps", CFG.round_trip_cost_bps)      # per-symbol cost (symbol_cfg)
-    system = SYSTEM_PROMPT.replace("BTCUSD", symbol).replace("COST_BPS", f"{cost:g}")
+    pv = prompt_version if prompt_version in PROMPTS else PROMPT_VERSION      # unknown / empty -> the default prompt
+    system = PROMPTS[pv].replace("BTCUSD", symbol).replace("COST_BPS", f"{cost:g}")
     res = client.complete(system, user, temperature=temp)
     meta = {"model_id": res.model_id, "latency_s": round(res.latency_s, 3),
-            "llm_error": res.error, "prompt_version": PROMPT_VERSION, "temperature": temp,
+            "llm_error": res.error, "prompt_version": pv, "temperature": temp,
             "raw": res.raw or (res.text or "")[:300], "http_body": res.http_body,
             "finish_reason": res.finish_reason, "retry_after_s": res.retry_after_s,
             "prompt_chars": len(system) + len(user), "prompt_tokens_est": (len(system) + len(user)) // 4,

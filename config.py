@@ -43,19 +43,42 @@ SYMBOL_KEY_PREFIX = {"BTCUSD#": os.getenv("BTCUSD_KEY_PREFIX", "1"), "GOLD24-7.i
 PROMPT_VERSION = "p4.9"     # p4.9: NEW_ENTRIES in LIMITS + a rule that explains it (see agent.py)
 
 
+def _env_file_values():
+    """the values written in the .env FILE (a variable already set in the shell never overrides the file for AGENTn_ENABLED)"""
+    try:
+        from dotenv import dotenv_values
+        return {k: (v or "") for k, v in dotenv_values().items()}
+    except Exception:
+        return {}
+
+
+def _is_off(v):
+    return str(v).strip().strip("\"'").lower() in ("0", "false", "no", "off", "n", "disabled", "disable")
+
+
+DISABLED_AGENTS = []       # names switched off with AGENTn_ENABLED=0 (never loaded, never shown in the dashboard)
+
+
 def _load_agents_from_env():
     """AGENT1_..AGENT19_ in .env define the agents (any provider/model, change any time).
     Returns (agents tuple of (name, provider, model_id), options dict by agent name).
     No AGENTn_PROVIDER set -> the built-in default roster of 5."""
     import json as _json
     import re as _re
-    agents, opts = [], {}
+    agents, opts, any_defined = [], {}, False
+    filevals = _env_file_values()
     for n in range(1, 20):
         g = lambda k, d="": os.getenv(f"AGENT{n}_{k}", d).strip()
         prov, model = g("PROVIDER").lower(), g("MODEL")
-        if not prov or g("ENABLED", "1").lower() in ("0", "false", "no", "off"):
+        if not prov:
             continue
+        any_defined = True
         name = g("NAME") or _re.sub(r"[^A-Za-z0-9._-]+", "-", model.split("/")[-1] or prov).strip("-")
+        en = filevals.get(f"AGENT{n}_ENABLED")             # the .env file wins over a stale shell variable
+        en = g("ENABLED", "1") if en is None else en
+        if _is_off(en):
+            DISABLED_AGENTS.append(name)
+            continue
         o = {"api_key": g("API_KEY"), "base_url": g("BASE_URL"), "account_id": g("ACCOUNT_ID"), "stock": g("STOCK")}
         if g("MIN_GAP_S"):
             o["min_gap_s"] = float(g("MIN_GAP_S"))
@@ -69,7 +92,9 @@ def _load_agents_from_env():
             o["extra"] = _json.loads(g("EXTRA_JSON"))
         agents.append((name, prov, model))
         opts[name] = {k: v for k, v in o.items() if v not in ("", None)}
-    if not agents:
+    if DISABLED_AGENTS:
+        print(f"[agents] disabled in .env (AGENTn_ENABLED=0), not loaded: {', '.join(DISABLED_AGENTS)}", flush=True)
+    if not agents and not any_defined:                      # built-in roster ONLY when .env defines no agent at all (all disabled = no agents)
         agents = [("gpt-oss-120b", "groq", "openai/gpt-oss-120b"),
                   ("glm-4.7-flash", "cloudflare", "@cf/zai-org/glm-4.7-flash"),
                   ("clairic", "clairic", "@cf/cloudflare/clairic"),
