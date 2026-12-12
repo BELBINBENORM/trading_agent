@@ -209,6 +209,7 @@ class Config:
     degraded_after: int = 5                # failed calls in a row -> DEGRADED: no calls except one probe every probe_min
     probe_min: int = 30                    # probe interval when DEGRADED, and pause interval after 401 / 402 / 403 (key or credit problem)
     max_retry_after_s: float = 3600.0      # upper limit for a Retry-After wait
+    dev_mode: bool = os.getenv("DEVELOPER_MODE", "0").strip().lower() in ("1", "true", "yes", "on")   # ON = skip the stop, block and health gates; only the risk gates stay
     skip_blocked_calls: bool = os.getenv("SKIP_BLOCKED_CALLS", "1") != "0"   # no model call while code could not approve ANY new trade anyway (cooldown / daily loss used up) and nothing is open
     closed_call_max_age_min: int = 30      # a closed_<id> call that could not be made (agent backing off) is dropped after N minutes
     stop_cooldown_min: int = 15            # default cooling time after a user Stop when the model gives none

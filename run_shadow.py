@@ -114,7 +114,7 @@ class ShadowRunner:
         """hand the current cfg to every part that reads gate values (takes effect from the next bar)"""
         self.state.cfg = self.trig.cfg = self.cfg
         for b in (self.agent_book, *self.variant_books.values()):
-            b.stale_bps = self.cfg.max_stale_bps
+            b.stale_bps = 0 if self.cfg.dev_mode else self.cfg.max_stale_bps
 
     def reload_gates(self):
         """re-read the gate file (written by the dashboard) and use the active version"""
@@ -262,7 +262,7 @@ class ShadowRunner:
         for p in self.agent_book.open:
             if p["id"] != d2.position_id:
                 continue
-            if d2.action == "close" and self.cfg.min_close_hold_min and (p.get("age_min") or 0) < self.cfg.min_close_hold_min:
+            if d2.action == "close" and self.cfg.min_close_hold_min and not self.cfg.dev_mode and (p.get("age_min") or 0) < self.cfg.min_close_hold_min:
                 self._log_review(p, ts, "hold", f"model close ignored by code: trade is {(p.get('age_min') or 0):.0f} min old, minimum {self.cfg.min_close_hold_min} min")
                 p["reviewed"], p["next_check_at"] = True, None
                 continue
@@ -341,7 +341,7 @@ class ShadowRunner:
 
     def _stop_call(self, df, i):
         """ask the model how to end the open trades; if the agent is backing off, the call waits for the next allowed bar"""
-        if not self.health.can_call(df.index[i]):
+        if not self.cfg.dev_mode and not self.health.can_call(df.index[i]):
             self._stop_pending = True
             return
         self._stop_pending = False
@@ -496,7 +496,7 @@ class ShadowRunner:
             self.closed_pending.clear()                   # no re-entry calls while winding down
         self.closed_pending = [t for t in self.closed_pending
                                if (ts - t["exit_ts"]).total_seconds() / 60 <= self.cfg.closed_call_max_age_min]
-        if not self.health.can_call(ts):                  # backing off / DEGRADED / key problem: no call (probe time not reached)
+        if not self.cfg.dev_mode and not self.health.can_call(ts):                  # backing off / DEGRADED / key problem: no call (probe time not reached)
             return
         if self._stop_pending and self.mode == "stopping":
             return self._stop_call(df, i)

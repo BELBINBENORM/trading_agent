@@ -82,6 +82,8 @@ def _raw_stop_bps(decision, price, cfg):
 
 def stop_bps_from(decision: Decision, price: float, cfg=CFG, ctx=None) -> float:
     """stop = clamp(max(model stop, vol floor), min_stop, max_stop); vol floor = vol_stop_mult x 60-min realised vol"""
+    if cfg.dev_mode:                          # developer mode: no stop gate, the model's own stop is used as it is
+        return _raw_stop_bps(decision, price, cfg)
     floor = cfg.vol_stop_mult * float((ctx or {}).get("realized_vol_60m_bps") or 0.0)
     return min(max(_raw_stop_bps(decision, price, cfg), floor, cfg.min_stop_bps), usable_max_stop_bps(price, cfg))
 
@@ -96,6 +98,8 @@ def usable_max_stop_bps(price: float, cfg=CFG) -> float:
 
 def min_possible_stop_bps(price: float, ctx: dict, cfg=CFG) -> float:
     """the smallest stop (bps) the gate can end up with for ANY proposal: max(min_stop, volatility floor), capped by what the smallest lot can carry"""
+    if cfg.dev_mode:
+        return 0.0
     floor = cfg.vol_stop_mult * float((ctx or {}).get("realized_vol_60m_bps") or 0.0)
     return min(max(cfg.min_stop_bps, floor), usable_max_stop_bps(price, cfg))
 
@@ -107,11 +111,11 @@ def entry_blocker(open_positions: list, state, ts, cfg, ctx: dict):
     state.roll(ts)
     if state.s["halted"]:
         return "daily_loss_limit", "today's loss limit is used up (resets at 00:00 UTC)"
-    if state.in_cooldown(ts):
+    if state.in_cooldown(ts) and not cfg.dev_mode:
         return "cooldown", f"cooldown until {str(state.s.get('cooldown_until'))[11:16]} UTC (after {cfg.cooldown_after_losses} losing trades in a row)"
-    if cfg.max_trades_per_day and int(state.s.get("entries_today", 0)) >= cfg.max_trades_per_day:
+    if cfg.max_trades_per_day and not cfg.dev_mode and int(state.s.get("entries_today", 0)) >= cfg.max_trades_per_day:
         return "max_trades_per_day", f"{state.s.get('entries_today', 0)} trades opened today, the maximum is {cfg.max_trades_per_day}"
-    if not hours_allowed(cfg.session_hours_utc, ts.hour):
+    if not cfg.dev_mode and not hours_allowed(cfg.session_hours_utc, ts.hour):
         return "outside_session", f"entries only in UTC hours {cfg.session_hours_utc}"
     if ctx["spread_bps"] > cfg.max_spread_bps:
         return "spread_too_wide", f"spread {ctx['spread_bps']:g} bps is above the {cfg.max_spread_bps:g} bps limit"
@@ -129,6 +133,8 @@ def entry_blocker(open_positions: list, state, ts, cfg, ctx: dict):
 def stop_source(decision: Decision, price: float, cfg=CFG, ctx=None) -> str:
     """who set the stop: model (its own stop was used), vol_floor (volatility floor widened it), clamp (min/max limit)"""
     raw = _raw_stop_bps(decision, price, cfg)
+    if cfg.dev_mode:
+        return "model"
     floor = cfg.vol_stop_mult * float((ctx or {}).get("realized_vol_60m_bps") or 0.0)
     if cfg.min_stop_bps <= raw <= cfg.max_stop_bps and raw >= floor:
         return "model"
@@ -168,15 +174,15 @@ def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState,
         return True, "ok", decision, None
     if state.s["halted"]:
         return False, "daily_loss_limit", decision, None
-    if state.in_cooldown(ts):
+    if state.in_cooldown(ts) and not cfg.dev_mode:
         return False, "cooldown", decision, None
-    if cfg.max_trades_per_day and int(state.s.get("entries_today", 0)) >= cfg.max_trades_per_day:
+    if cfg.max_trades_per_day and not cfg.dev_mode and int(state.s.get("entries_today", 0)) >= cfg.max_trades_per_day:
         return False, "max_trades_per_day", decision, None
-    if not hours_allowed(cfg.session_hours_utc, ts.hour):
+    if not cfg.dev_mode and not hours_allowed(cfg.session_hours_utc, ts.hour):
         return False, "outside_session", decision, None
     if cfg.min_confidence and decision.confidence < cfg.min_confidence:
         return False, "confidence_too_low", decision, None
-    if state.reentry_blocked(decision, ts):
+    if not cfg.dev_mode and state.reentry_blocked(decision, ts):
         return False, "reentry_guard", decision, None
     if ctx["spread_bps"] > cfg.max_spread_bps:
         return False, "spread_too_wide", decision, None

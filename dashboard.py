@@ -243,6 +243,12 @@ class Dashboard:
     def past_runs(self, name, cur_section, model_id=None):
         """earlier runs (sections) of this agent: same model id only, offline stub runs are ignored"""
         trades, decs, base = self._rows(name, "trades"), self._rows(name, "decisions"), self._rows(name, "baseline_trades")
+        ck = (name, cur_section, model_id, id(trades), id(decs), id(base))     # _rows objects change only when a file grows
+        pc = self.__dict__.setdefault("_past", {})
+        if ck in pc:
+            return pc[ck]
+        for k in [k for k in pc if k[:3] == ck[:3]]:
+            del pc[k]
         runs = []
         for sid in sorted(trades):
             if sid == cur_section:
@@ -255,6 +261,7 @@ class Dashboard:
                 by.setdefault(row.get("strategy", "?"), []).append(_fix(row))
             runs.append(dict(run=sid, trades=[_fix(t) for t in trades[sid]], decisions=dec, base=by,
                              version=self._run_version(dec, trades[sid], base.get(sid, []))))
+        pc[ck] = runs
         return runs
 
     @staticmethod
@@ -323,6 +330,7 @@ class Hub:
         self.prompt_version = PROMPT_VERSION
         self.started = started or time.time()
         self._reload_lock = threading.Lock()
+        self._state_lock, self._state_c = threading.Lock(), {}
         self._boot_id = str(time.time_ns())
 
     def add(self, symbol, agents, cfg, base_id, runner=None):
@@ -395,7 +403,21 @@ class Hub:
             self.control(None, "stop", agent)     # an open trade is wound down exactly as with the Off button
         return {"ok": True, "gates": self.gates_view(), "controls": {s: r.status() for s, r in self.runners.items()}}
 
+    def cfg_any(self):
+        v = next(iter(self.views.values()), None)
+        return v.cfg if v else None
+
     def _prev_seconds(self):
+        p = os.path.join(self.log_dir, "runs.jsonl")
+        key = (_stat_ns(p), os.path.getsize(p) if os.path.exists(p) else 0, self.base_id)
+        c = getattr(self, "_prev_c", None)
+        if c and c[0] == key:
+            return c[1]
+        v = self._prev_seconds_raw()
+        self._prev_c = (key, v)
+        return v
+
+    def _prev_seconds_raw(self):
         return sum(int(r.get("seconds") or 0) for r in read_rows(os.path.join(self.log_dir, "runs.jsonl"))
                    if r.get("section_id") != self.base_id)
 
@@ -414,7 +436,7 @@ class Hub:
         sel = {str(v) for v in versions if str(v)} if versions else {self.prompt_version}
 
         views = {symbol: self.views[symbol]} if symbol in self.views else self.views      # global Stock dropdown
-        out = dict(now=time.time(), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
+        out = dict(now=time.time(), dev_mode=bool(getattr(self.cfg_any(), "dev_mode", False)), run=self.base_id, symbols=list(views), all_symbols=list(self.views), agents=[],
                    trades=[], trades_hist=[], bars={}, prices={}, last_bar={}, days={}, started=self.started,
                    prev_seconds=self._prev_seconds(), prompt_version=self.prompt_version, ui_version=self._ui_version(),
                    variant_cols=[list(x) for x in VARIANTS], versions=[], score_versions=sorted(sel),
@@ -645,7 +667,14 @@ class Hub:
                 q = parse_qs(urlparse(req.path).query)
                 sym = (q.get("symbol") or [None])[0]
                 vers = [v for v in (q.get("versions") or [""])[0].split(",") if v] or None
-                body = json.dumps(_clean(self.state(sym, vers)), default=str, allow_nan=False).encode()
+                ck = (sym, tuple(vers or ()))
+                with self._state_lock:                   # one compute at a time; polls within 3s share the answer
+                    c = self._state_c.get(ck)
+                    if c and time.time() - c[0] < 3:
+                        body = c[1]
+                    else:
+                        body = json.dumps(_clean(self.state(sym, vers)), default=str, allow_nan=False).encode()
+                        self._state_c = {ck: (time.time(), body)}
                 kind = "application/json"
             elif path == "/api/gates":
                 body = json.dumps(_clean(self.gates_view()), default=str, allow_nan=False).encode()

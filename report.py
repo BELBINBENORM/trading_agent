@@ -26,11 +26,10 @@ def day_block_bootstrap(trades, n_boot=2000, seed=0):
         byday.setdefault(t["entry_ts"].date(), []).append(t["net_bps"])
     days = list(byday.values())
     rng = np.random.default_rng(seed)
-    means = []
-    for _ in range(n_boot):
-        pick = rng.integers(0, len(days), len(days))
-        vals = np.concatenate([days[k] for k in pick])
-        means.append(vals.mean())
+    sums = np.array([sum(d) for d in days], dtype=float)
+    cnts = np.array([len(d) for d in days], dtype=float)
+    pick = rng.integers(0, len(days), (n_boot, len(days)))       # all resamples at once (was a 2000-step python loop)
+    means = sums[pick].sum(1) / cnts[pick].sum(1)
     allv = np.concatenate(days)
     return float(allv.mean()), float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 

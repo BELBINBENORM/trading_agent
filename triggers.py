@@ -57,7 +57,7 @@ class TriggerEngine:
         wake conditions tied to those trades. `names` = what check() already returned for this bar."""
         cfg, notes, cn = self.cfg, [], []
         day = ts.date()
-        if not names and self.fired_today.get(day, 0) >= cfg.max_triggers_per_day + cfg.review_reserve_calls:
+        if not names and not cfg.dev_mode and self.fired_today.get(day, 0) >= cfg.max_triggers_per_day + cfg.review_reserve_calls:
             return list(names)
         for t in closed:
             pid = t["id"]
@@ -252,9 +252,9 @@ class TriggerEngine:
         used = self.fired_today.get(day, 0)
         gap_left = 0.0 if self.last_any is None else max(0.0, cfg.wake_gap_min - (ts - self.last_any).total_seconds() / 60)
         blocked = None
-        if used >= cfg.max_triggers_per_day:
+        if used >= cfg.max_triggers_per_day and not cfg.dev_mode:
             blocked = "daily call budget used"
-        elif self.fired_hour.get(hour, 0) >= cfg.max_calls_per_hour:
+        elif self.fired_hour.get(hour, 0) >= cfg.max_calls_per_hour and not cfg.dev_mode:
             blocked = "hourly call cap reached"
         elif gap_left > 0:
             blocked = f"minimum gap between calls ({gap_left:.0f} min left)"
@@ -263,12 +263,12 @@ class TriggerEngine:
                            cooldown_left_min=gap_left, open=len(open_positions or []),
                            conditions=self._cond_rows(ts, px, df, i, open_positions, blocked, ref))
         if wake_hits and blocked:
-            forced = [w for w in wake_hits if w.get("retry") and used < cfg.max_triggers_per_day + cfg.review_reserve_calls]
+            forced = [w for w in wake_hits if w.get("retry") and (cfg.dev_mode or used < cfg.max_triggers_per_day + cfg.review_reserve_calls)]
             wake_keep += [w for w in wake_hits if w not in forced]      # not now: keep them for a later bar
             wake_hits = forced                                           # a retry after a failed call never waits
         if heartbeat and blocked:
             heartbeat = False
-        if reviews and used >= cfg.max_triggers_per_day + cfg.review_reserve_calls:
+        if reviews and not cfg.dev_mode and used >= cfg.max_triggers_per_day + cfg.review_reserve_calls:
             reviews = []
         if not reviews and not wake_hits and not heartbeat:
             return []
@@ -320,7 +320,7 @@ class TriggerEngine:
             return []
         # rate limit / call budget
         day = ts.date()
-        if self.fired_today.get(day, 0) >= cfg.max_triggers_per_day:
+        if self.fired_today.get(day, 0) >= cfg.max_triggers_per_day and not cfg.dev_mode:
             return []
         if self.last_fire is not None and (ts - self.last_fire).total_seconds() / 60 < cfg.trigger_cooldown_min:
             return []
