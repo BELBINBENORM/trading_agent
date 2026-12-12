@@ -6,5 +6,6 @@ Dashboard: fixed header (Trading Agent | RUNNING/STOPPED | Start | Stop), one ro
 models with AGENTn_ENABLED=0 in .env are not shown). Click a model -> popup: LLM enable/disable, Version dropdown (Default + every saved version),
 all gate fields, "Save as new version". Saved to `state/gates_<model>.json` and loaded again on every restart.
 
+New risk gate: **Max lot** (`size_hard_cap_lots`, default 0.01, `MAX_LOT` in .env) - editable per model in the popup under Risk gates.
 New gates (all OFF by default): min_confidence, max_trades_per_day, min_close_hold_min (close gate), max_stale_bps (stale-signal), session_hours_utc.
 Decisions and trades logs now carry `risk_version`.

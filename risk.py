@@ -216,5 +216,6 @@ def gate(decision: Decision, ctx: dict, open_positions: list, state: DailyState,
     lots = lots_for(sb, px, cfg)
     if lots is None:
         return False, "min_lot_exceeds_risk", decision, None
+    lots = round(min(lots, cfg.size_hard_cap_lots), 8)       # max lot (per model, default 0.01): fixed cap, never raised after a loss
     hz = int(min(max(decision.horizon_min, cfg.min_horizon_min), cfg.max_hold_min))
     return True, "ok", replace(decision, horizon_min=hz, lots=lots), sb

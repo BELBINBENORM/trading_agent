@@ -87,7 +87,9 @@ class DemoExecutor:
 
     def _volume(self, lots=None):
         si = self.mt5.symbol_info(self.cfg.symbol)
-        v = min(lots or self.cfg.size_lots, self.cfg.size_hard_cap_lots, si.volume_max)
+        # a lot size given by the risk gate is already capped by THIS model's Max lot (dashboard, per model): trust it;
+        # only the fallback size is capped here
+        v = min(lots, si.volume_max) if lots else min(self.cfg.size_lots, self.cfg.size_hard_cap_lots, si.volume_max)
         v = max(si.volume_min, v)
         steps = round(v / si.volume_step)
         return round(steps * si.volume_step, 8)

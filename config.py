@@ -233,7 +233,7 @@ class Config:
     cooldown_after_losses: int = 3
     cooldown_minutes: int = 60
     size_lots: float = 0.01                # fallback only; real size = risk_per_trade_usd (see risk.lots_for)
-    size_hard_cap_lots: float = 0.05
+    size_hard_cap_lots: float = float(os.getenv("MAX_LOT", "0.01"))   # MAX LOT of every trade (risk gate); editable per model in the dashboard (Risk gates). A loss never raises it
     risk_per_trade_usd: float = float(os.getenv("RISK_PER_TRADE_USD", "3.0"))   # USD lost if the stop is hit
     volume_min: float = 0.01
     volume_step: float = 0.01

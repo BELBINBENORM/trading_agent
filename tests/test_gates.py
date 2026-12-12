@@ -132,3 +132,23 @@ def test_decisions_and_trades_carry_the_gate_version(tmp_path):
     rows = [json.loads(x) for x in open(r.journal.decisions_path, encoding="utf-8")]
     assert rows and all(x["risk_version"] == "v1" for x in rows)
     assert h.state()["agents"][0]["risk_version"] == "v1" and h.state()["agents"][0]["enabled"] is True
+
+
+def test_max_lot_gate_default_001_editable_per_model_and_never_raised_by_losses(tmp_path):
+    ts = pd.Timestamp("2026-12-11 10:00", tz="UTC")
+    assert CFG.size_hard_cap_lots == 0.01 and gates.defaults(CFG)["size_hard_cap_lots"] == 0.01
+    assert any(f["key"] == "size_hard_cap_lots" and f["group"] == "Risk gates" for f in gates.schema())      # shown in the dashboard popup
+    assert "between" in gates.validate({"size_hard_cap_lots": 0})[1] and "between" in gates.validate({"size_hard_cap_lots": 5})[1]
+    base = replace(CFG, contract_size=1.0, risk_per_trade_usd=1e6, state_dir=str(tmp_path), cooldown_after_losses=99)
+    st = DailyState(base, path=str(tmp_path / "s.json"))
+    d, ctx = _d(0.7)
+    assert gate(d, ctx, [], st, ts, base)[2].lots == 0.01
+    st.record_trade(-5, ts); st.record_trade(-5, ts)                                    # losses: the next entry is still 0.01
+    assert gate(d, ctx, [], st, ts, base)[2].lots == 0.01
+    # per model: model A keeps 0.01, model B is saved with Max lot 0.03 and gets 0.03
+    a = gates.GateStore(str(tmp_path), "a", CFG)
+    b = gates.GateStore(str(tmp_path), "b", CFG)
+    assert a.save_version({"risk_per_trade_usd": 100}, "risk")[1] is None                # a big $ budget, so only Max lot limits the size
+    assert b.save_version({"size_hard_cap_lots": 0.03, "risk_per_trade_usd": 100}, "bigger")[1] is None
+    ca, cb = gates.apply(base, gates.GateStore(str(tmp_path), "a", CFG).values()), gates.apply(base, gates.GateStore(str(tmp_path), "b", CFG).values())   # b reloaded = "restart"
+    assert gate(d, ctx, [], st, ts, ca)[2].lots == 0.01 and gate(d, ctx, [], st, ts, cb)[2].lots == 0.03

@@ -25,6 +25,7 @@ FIELDS = (
     ("min_reward_risk", "Min reward / risk", "Risk gates", "float", 0, 5, 0.1, "target distance must be at least this x the stop distance (0 = off)"),
     ("min_target_bps", "Min target (bps)", "Risk gates", "float", 0, 200, 1, "target must be at least this far from price"),
     ("min_confidence", "Min confidence", "Risk gates", "float", 0, 1, 0.05, "NEW: reject a trade whose confidence is below this (0 = off)"),
+    ("size_hard_cap_lots", "Max lot", "Risk gates", "float", 0.01, 1, 0.01, "NEW: hard maximum lot of every trade of this model (default 0.01); the lot is never above this, also after losses"),
     ("max_open_positions", "Max open positions", "Risk gates", "int", 1, 10, 1, ""),
     ("daily_loss_limit_bps", "Daily loss limit (bps)", "Risk gates", "float", 10, 1000, 5, "sum of stops must stay under this"),
     ("risk_per_trade_usd", "Risk per trade (USD)", "Risk gates", "float", 0.1, 100, 0.5, "USD lost if the stop is hit (sets the lot size)"),
