@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 import pandas as pd
 
+import arms as armlib
 import gates
 import store
 from baselines import BASELINES
@@ -392,7 +393,7 @@ class Hub:
             if pv not in PROMPTS:
                 err = "unknown prompt version"
             else:
-                g.set_prompt_version(pv)
+                g.set_prompt_version(pv, req.get("note", ""))
         else:
             err = "unknown op"
         if err:
@@ -430,9 +431,34 @@ class Hub:
             self._rep[key[0]] = c = (key[1], fn())
         return c[1]
 
-    def state(self, symbol=None, versions=None):
+    def _arm_rows(self, name, runners, past, cur_tr, cur_dec_n, cur_base):
+        """By arm table of one model (all shown stocks): built from the rows the Score page already holds in memory (past runs are
+        cached by Dashboard.past_runs, the current run lives in the runners), never from a fresh file read. Recomputed only when the
+        row counts change (Hub._cached)."""
+        sig = (tuple((s, id(past[s]), len(cur_tr[s])) for s in past), cur_dec_n,
+               tuple(sum(len(b) for b in d.values()) for d in cur_base.values()))
+
+        def build():
+            sec_pv, trades, decs, bases = {}, [], [], []
+            for s, v, r in runners:
+                for p in past[s]:
+                    if p.get("version"):
+                        sec_pv[p["run"]] = p["version"]
+                    trades += p["trades"]
+                    decs += p["decisions"]
+                    for rows in p["base"].values():
+                        bases += rows
+                trades += [dict(t, section_id=r.section_id, symbol=s) for t in cur_tr[s]]
+                decs += [dict(d, section_id=r.section_id) for d in list(r.decisions)]
+                for k, lst in cur_base[s].items():
+                    bases += [dict(b, strategy=k, section_id=r.section_id) for b in lst]
+                sec_pv.setdefault(r.section_id, getattr(r, "prompt_version", "") or self.prompt_version)
+            return armlib.build_arm_table(name, trades, decs, bases, sec_pv)
+        return self._cached(((name, "arms"), sig), build)
+
+    def state(self, symbol=None, versions=None, arms=False):
         """versions: prompt versions the Score table adds up ("unknown" = runs without a version, "__all__" = every one);
-        None = the current prompt version only"""
+        None = the current prompt version only. arms: also build the By arm table (only asked for while the Score page is open)"""
         sel = {str(v) for v in versions if str(v)} if versions else {self.prompt_version}
 
         views = {symbol: self.views[symbol]} if symbol in self.views else self.views      # global Stock dropdown
@@ -571,6 +597,7 @@ class Hub:
             tot_ver = sum(t["net_bps"] for x in ver_tr.values() for t in x)
             parts = [v.calls(name, r.section_id, r.cfg.model_id, out["days"].get(s, "")) for s, v, r in runners]
             calls = {k: _merge_calls([p_[k] for p_ in parts]) for k in ("cur", "all", "today")}
+            arm_rows = self._arm_rows(name, runners, past, cur_tr, len(cur_dec), cur_base) if arms else None
             variants_v = {}                                  # {version: {stock: cell}}; "__all__" = every version
             for s_, v_, r_ in runners:
                 bk = {}
@@ -621,7 +648,7 @@ class Hub:
                 pnl_history=sorted([[_ep(t["exit_ts"]), t["net_bps"]] for s in past for p in past[s] for t in p["trades"]],
                                    key=lambda z: z[0]),
                 calls=calls, calls_by={runners[k][0]: parts[k] for k in range(len(runners))},
-                report_by=rep_by, overall_by=all_by, version_by=ver_by, quiet=quiet, variants_v=variants_v))
+                report_by=rep_by, overall_by=all_by, version_by=ver_by, quiet=quiet, variants_v=variants_v, arms=arm_rows))
         out["trades_hist"] = sorted(out["trades_hist"], key=lambda z: -z["exit_ts"])[:1000]
         vs = {v for a in out["agents"] for v in a["variants_v"] if v != "__all__"}
         out["versions"] = sorted(vs, key=lambda v: (v == "unknown", v))      # dropdown: every prompt version that has data
@@ -667,13 +694,14 @@ class Hub:
                 q = parse_qs(urlparse(req.path).query)
                 sym = (q.get("symbol") or [None])[0]
                 vers = [v for v in (q.get("versions") or [""])[0].split(",") if v] or None
-                ck = (sym, tuple(vers or ()))
+                want_arms = (q.get("arms") or [""])[0] == "1"
+                ck = (sym, tuple(vers or ()), want_arms)
                 with self._state_lock:                   # one compute at a time; polls within 3s share the answer
                     c = self._state_c.get(ck)
                     if c and time.time() - c[0] < 3:
                         body = c[1]
                     else:
-                        body = json.dumps(_clean(self.state(sym, vers)), default=str, allow_nan=False).encode()
+                        body = json.dumps(_clean(self.state(sym, vers, want_arms)), default=str, allow_nan=False).encode()
                         self._state_c = {ck: (time.time(), body)}
                 kind = "application/json"
             elif path == "/api/gates":

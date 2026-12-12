@@ -24,6 +24,10 @@ class TriggerEngine:
         self.first_done = False   # the first call after start is made without any condition
         self.wake = []          # conditions the model asked for (list shared with the runner)
         self.last_any = None
+        self.entry_blocked = False   # set by the runner: code cannot approve ANY new trade now. Only calls about OPEN trades are made.
+
+    # wake conditions that are about an open trade (reviews), not about a new entry
+    TRADE_WAKES = ("trade_pnl_below_bps", "trade_pnl_above_bps", "near_target", "near_stop")
 
     def _news(self, ts):
         for s, e in self.cfg.news_windows_utc:
@@ -34,7 +38,7 @@ class TriggerEngine:
     def check(self, df, i, ctx, open_positions=None) -> list:
         names = (self._legacy(df, i, ctx, open_positions) if self.cfg.trigger_mode == "legacy"
                  else self._move_mode(df, i, ctx, open_positions))
-        if not self.first_done:
+        if not self.first_done and not (self.entry_blocked and not names):
             # The very first call after start: no trigger, no cooldown, no time rule. The model just looks and decides.
             self.first_done = True
             if "first_call" not in names:
@@ -247,7 +251,10 @@ class TriggerEngine:
         ref = self.last_any if self.last_any is not None else self.first_ts
         reviews = self._reviews(ts, px, open_positions)
         wake_hits, wake_keep = ([], list(self.wake)) if not self.wake else self._wake_hits(ts, px, df, i, open_positions)
-        heartbeat = (not wake_hits and cfg.heartbeat_min > 0 and (ts - ref).total_seconds() / 60 >= cfg.heartbeat_min)
+        if self.entry_blocked:          # no entry can be approved: only trade-related conditions may wake the model, the rest stay armed
+            wake_keep += [w for w in wake_hits if w["type"] not in self.TRADE_WAKES and not w.get("retry")]
+            wake_hits = [w for w in wake_hits if w["type"] in self.TRADE_WAKES or w.get("retry")]
+        heartbeat = (not self.entry_blocked and not wake_hits and cfg.heartbeat_min > 0 and (ts - ref).total_seconds() / 60 >= cfg.heartbeat_min)
         day, hour = ts.date(), ts.floor("h")
         used = self.fired_today.get(day, 0)
         gap_left = 0.0 if self.last_any is None else max(0.0, cfg.wake_gap_min - (ts - self.last_any).total_seconds() / 60)
@@ -284,7 +291,7 @@ class TriggerEngine:
             self.rev[pid]["last"] = ts
             names.append(f"{kind}_{pid}")
             notes.append(note)
-        if wake_hits or heartbeat:
+        if (wake_hits and not self.entry_blocked) or heartbeat:
             self.fired_hour[hour] = self.fired_hour.get(hour, 0) + 1
             ctx["move_trigger"] = True                     # baselines enter on the same call events
         self.fired_today[day] = used + 1
@@ -316,6 +323,8 @@ class TriggerEngine:
         for p in (open_positions or []):
             if (ts - p["opened_at"]).total_seconds() / 60 >= p["horizon_min"] * 0.5 and not p.get("reviewed"):
                 names.append(f"review_{p['id']}")
+        if self.entry_blocked:          # only reviews of open trades
+            names = [n for n in names if n.startswith("review_")]
         if not names:
             return []
         # rate limit / call budget

@@ -158,7 +158,10 @@ td.small{opacity:.55}th.grp{text-align:center;border-bottom:2px solid var(--grid
 <section class="page" id="page-score">
 <div class="card"><div class="page-head"><h2>Score per model</h2><div class="page-filters">Prompt version <span id="scorever"></span></div></div>
 <p class="sub">Non-overlapping trades, net of cost, 95% day-block interval. A model is only interesting if it beats ALL baselines AND its interval stays above 0. Small samples prove nothing (SE ≈ 4 bps at 150 trades). Tick one or more prompt versions to add their runs (the current run counts as the current version).</p>
-<div class="scroll"><table id="score"></table></div></div>
+<div class="scroll"><table id="score"></table></div>
+<div class="page-head" style="margin-top:14px"><h2>By arm</h2></div>
+<p class="sub">One row per model x arm (arm = prompt version | risk version). All closed trades of the arm; 95% interval = day-block bootstrap (whole days resampled, needs 2+ days). Edge = mean net bps minus the EMA/RSI or random baseline of the same arm / sections. Win = net &gt; 0. Payoff = avg win / |avg loss|. An arm counts as <b>enough data</b> from 150 trades. Errors by class: timeout, 429, 503, 401, keys exhausted, truncated, parse error. Follows the Stock selection.</p>
+<div class="scroll"><table id="arms"></table></div></div>
 </section>
 
 <section class="page" id="page-variants">
@@ -250,6 +253,14 @@ function stopTxt(t){if(t.stop_bps==null)return"–";const a=t.stop_bps.toFixed(1
 function keyCell(q){const k=q.keys;if(!k)return"–";
   return`key ${k.slot}/${k.n}${k.cooling?` · <span class="neg">${k.cooling} cooling</span>`:""} · ${k.calls_hour} calls/h · ${k.fails_hour} failed/h`}
 
+const ERRC=[["timeout","timeout"],["http_429","429"],["http_503","503"],["http_401","401"],["keys_exhausted","keys"],["truncated","trunc"],["parse_error","parse"]];
+function armsTable(){
+  const H=["Model","Arm","Calls","Valid","Errors","Trades","Mean net bps","Total bps","Win","Avg win","Avg loss","Payoff","Edge vs EMA/RSI","Edge vs random","95% interval","Long mean","Short mean","Data"];
+  const rows=S.agents.flatMap(a=>(a.arms||[]).map(r=>({a,r}))),n1=x=>x==null?"–":x.toFixed(1),n2=x=>x==null?"–":x.toFixed(2);
+  const err=e=>{const o=ERRC.filter(([k])=>e&&e[k]).map(([k,l])=>l+" ×"+e[k]);return o.length?o.join(", "):"–"};
+  $("arms").innerHTML="<tr>"+H.map(x=>x==="Errors"?"<th class='l'>Errors</th>":"<th>"+x+"</th>").join("")+"</tr>"+
+    (S.agents.some(a=>a.arms)?(rows.length?rows.map(({a,r})=>`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(r.arm_id)}</td><td>${r.calls}</td><td>${pc(r.valid_pct)}</td><td class="l why">${esc(err(r.errors))}</td><td>${r.trades}</td><td class="${cl(r.mean_bps)}">${n2(r.mean_bps)}</td><td class="${cl(r.total_bps)}">${n1(r.total_bps)}</td><td>${pc(r.win_pct)}</td><td>${n1(r.avg_win)}</td><td>${n1(r.avg_loss)}</td><td>${n2(r.payoff)}</td><td class="${cl(r.edge_ema_rsi)}">${n2(r.edge_ema_rsi)}</td><td class="${cl(r.edge_random)}">${n2(r.edge_random)}</td><td>${r.ci_lo==null?"–":"["+n1(r.ci_lo)+", "+n1(r.ci_hi)+"]"}</td><td class="${cl(r.long_mean)}">${n1(r.long_mean)} (${r.long_n})</td><td class="${cl(r.short_mean)}">${n1(r.short_mean)} (${r.short_n})</td><td class="${r.enough?"pos":""}">${r.enough?"enough data":r.trades+" / 150"}</td></tr>`).join(""):"<tr><td>No arms yet.</td></tr>"):"<tr><td>Loading…</td></tr>");
+}
 function tables(){
   const A=S.agents;
   const scoreTable=()=>{const H=["Model","Stock","Runs","Trades","Non-overlap","Mean net bps","95% interval","t-stat","Win rate","Total bps","Worst day","Max DD","EMA/RSI base","Random base","Wait rate","JSON ok","Verdict"];
@@ -259,6 +270,7 @@ function tables(){
       return`<tr><td><i class="key" style="background:${color(a.name)}"></i> ${esc(a.name)}</td><td>${esc(stock)}</td><td>${r.runs}</td><td>${g.n_trades_all}</td><td>${g.n_trades_nonoverlap}</td><td class="${cl(g.mean_net_bps)}">${f2(g.mean_net_bps)}</td><td>[${f1(g.ci95_lo)}, ${f1(g.ci95_hi)}]</td><td>${f2(g.t_stat)}</td><td>${pc(g.win_rate)}</td><td class="${cl(tot)}">${f1(tot)}</td><td>${f1(g.worst_day_bps)}</td><td>${f1(g.max_drawdown_bps)}</td><td>${b.ema_rsi?f2(b.ema_rsi.mean_net_bps):"–"}</td><td>${b.random?f2(b.random.mean_net_bps):"–"}</td><td>${pc(r.wait_rate)}</td><td>${pc(r.json_validity)}</td><td class="verdict">${esc(r.verdict)}</td></tr>`}).join("")};
   msInit("scorever",verOpts(),()=>[S.prompt_version],()=>poll());
   $("score").innerHTML=scoreTable();
+  if((document.querySelector(".page.active")||{}).id==="page-score")armsTable();     // only while the Score page is visible
   $("quiet").innerHTML="<tr><th>Model</th><th>Stock</th><th class='l'>Condition by</th><th class='l'>Condition</th><th class='l'>Now</th><th class='l'>Needs</th><th class='l'>Status</th><th>Calls this hour</th><th>Calls today</th><th>Open trades</th><th class='l'>Agent health</th></tr>"+
     A.flatMap(a=>(a.quiet||[]).flatMap(q=>{const cs=q.agent_mode&&q.agent_mode!=="running"?[{src:"user",name:"user "+q.agent_mode,now:q.agent_mode==="cooling"&&q.cool_until?"cooling until "+hm(q.cool_until)+" UTC":"–",need:"press Start",state:q.agent_mode}]:q.conditions&&q.conditions.length?q.conditions:[{src:"code",name:q.mode==="legacy"?"legacy triggers (stretch / volatility / levels / session)":"waiting for data",now:"–",need:"–",state:"–"}];
       return cs.map((c,k)=>{const first=k===0,st=c.state||"";const hot=/^(TRIGGER|met)/.test(st);
@@ -389,13 +401,13 @@ function render(){
 $("page-nav").onclick=e=>{const b=e.target.closest(".page-tab");if(!b)return;const id=b.dataset.page;
   document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id==="page-"+id));
   document.querySelectorAll(".page-tab").forEach(t=>{const active=t===b;t.classList.toggle("active",active);t.setAttribute("aria-current",active?"page":"false")});
-  if(S&&S.agents.length)render()};
+  if(S&&S.agents.length)render();if(id==="score")poll()};
 $("legend").onclick=e=>{const b=e.target.closest("button");if(!b)return;const n=b.dataset.n;hidden.has(n)?hidden.delete(n):hidden.add(n);render()};
 ["win","who","tw","csym","tsym","tn","trange","crng"].forEach(i=>$(i).onchange=()=>S&&render());
 let UI_VER=null,reloading=false;
 function syncVersion(v){if(!v||reloading)return false;if(UI_VER===null){UI_VER=v;return false}if(v!==UI_VER){reloading=true;location.reload();return true}return false}
 async function checkVersion(){try{const r=await fetch("/api/version",{cache:"no-store"});if(!r.ok)return;const d=await r.json();syncVersion(d.version)}catch(e){}}
-async function poll(){try{const sv=MS.scorever&&MS.scorever.init?[...MS.scorever.sel].join(","):"";const r=await fetch("/api/state"+(sv?"?versions="+encodeURIComponent(sv):""),{cache:"no-store"});if(!r.ok)throw new Error(r.status);const txt=await r.text(),sig=txt.replace(/"now": [0-9.]+,?/,"");S=JSON.parse(txt);if(syncVersion(S.ui_version))return;if(!S.agents.length)return;if(sig===window._sig)return;window._sig=sig;render()}catch(e){console.error("Dashboard state refresh failed:",e)}}
+async function poll(){try{const sv=MS.scorever&&MS.scorever.init?[...MS.scorever.sel].join(","):"",qs=[];if(sv)qs.push("versions="+encodeURIComponent(sv));if((document.querySelector(".page.active")||{}).id==="page-score")qs.push("arms=1");const r=await fetch("/api/state"+(qs.length?"?"+qs.join("&"):""),{cache:"no-store"});if(!r.ok)throw new Error(r.status);const txt=await r.text(),sig=txt.replace(/"now": [0-9.]+,?/,"");S=JSON.parse(txt);if(syncVersion(S.ui_version))return;if(!S.agents.length)return;if(sig===window._sig)return;window._sig=sig;render()}catch(e){console.error("Dashboard state refresh failed:",e)}}
 
 // ================= fixed header + per-model gate popup =================
 let G=null,P=null;   // G: /api/gates answer; P: popup state {name, draft, sel}
@@ -449,7 +461,7 @@ function buildPop(){
   $("px").onclick=requestClosePop;
   $("pver").onchange=()=>{const v=ag.versions.find(x=>x.id===$("pver").value);P.sel=v.id;P.draft={...v.values};$("pmsg").className="sub";fillPop(true)};
   $("pop").oninput=e=>{const k=e.target.dataset.k;if(!k)return;const f=G.fields.find(x=>x.key===k);P.draft[k]=f.kind==="text"?e.target.value:(e.target.value===""?NaN:Number(e.target.value));markPop()};
-  $("ppv").onchange=async()=>{const v=$("ppv").value,r=await post("/api/gates",{agent:P.name,op:"prompt",version:v});if(!r.ok){msg(r.error,1);$("ppv").value=ag.prompt_version||"";return}
+  $("ppv").onchange=async()=>{const v=$("ppv").value,r=await post("/api/gates",{agent:P.name,op:"prompt",version:v,note:($("pnote")||{}).value||""});if(!r.ok){msg(r.error,1);$("ppv").value=ag.prompt_version||"";return}
     G=r.gates;buildPop();msg("Prompt "+v+" is used by "+P.name+" from its next call",0,1);poll()};
   $("pen").onclick=async()=>{const on=!ag.enabled;if(!on&&!confirm("Disable "+P.name+"?\nIt is stopped (open trades are wound down) and cannot be started until you enable it again."))return;
     const r=await post("/api/gates",{agent:P.name,op:on?"enable":"disable"});if(!r.ok)return msg(r.error,1);G=r.gates;buildPop();msg(on?"LLM enabled":"LLM disabled",0,1);poll()};

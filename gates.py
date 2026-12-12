@@ -153,9 +153,19 @@ class GateStore:
         """prompt version chosen for THIS model in the dashboard ("" = the default prompt of config.PROMPT_VERSION)"""
         return str(self.d.get("prompt_version") or "")
 
-    def set_prompt_version(self, vid):
+    def set_prompt_version(self, vid, note=""):
         self.d["prompt_version"] = str(vid or "")
+        self.d["prompt_note"] = str(note or "")[:120]          # the popup note typed with this prompt change (goes into logs/arms.jsonl)
         self._save()
+
+    @property
+    def prompt_note(self):
+        return str(self.d.get("prompt_note") or "")
+
+    def active_note(self):
+        """note of the active risk version ("" for the default)"""
+        a = self.active_id
+        return next((str(v.get("note", "")) for v in self.d["versions"] if v["id"] == a), "") if a != "default" else ""
 
     def view(self):
         return {"enabled": self.enabled, "prompt_version": self.prompt_version, "active": self.active_id, "defaults": defaults(self.base), "values": self.values(),

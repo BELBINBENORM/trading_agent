@@ -19,6 +19,7 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 
+import arms
 import baselines as bl
 import gates
 import shadow_scorer as sc
@@ -37,6 +38,28 @@ from triggers import TriggerEngine
 
 WARMUP = 1500
 DIAG = ("raw", "http_body", "finish_reason", "retry_after_s")     # logged for every INVALID call
+# fields set on a position when it opens (see ShadowRunner._apply) and copied onto its closed trade row
+TRADE_META = ("prompt_version", "model_id", "arm_id", "dev_mode", "entry_trigger", "confidence_at_entry", "call_latency_s",
+              "spread_bps_entry", "risk_values")
+
+
+def _spread(bar):
+    try:
+        v = float(bar["spread_bps"])
+        return v if v == v else None
+    except Exception:
+        return None
+
+
+def _stamp_trade(t, p, bar):
+    """copy the open-time metadata of position p onto its closed trade row t, plus the spread of the exit bar. Never raises."""
+    try:
+        for k in TRADE_META:
+            if k in p:
+                t[k] = p[k]
+        t["spread_bps_exit"] = _spread(bar)
+    except Exception:
+        pass
 
 
 class Book:
@@ -52,8 +75,11 @@ class Book:
                 if abs(float(bar["open"]) / p["decision_px"] - 1) * 1e4 > self.stale_bps:
                     self.cancelled.append(p)           # never filled: no trade, no cost
                     continue
+            if p["entry_px"] is None:
+                p["spread_bps_entry"] = _spread(bar)        # the entry fills at this bar's open
             t = sc.advance(p, ts, bar)
             if t:
+                _stamp_trade(t, p, bar)
                 self.trades.append(t)
                 yield t
             else:
@@ -70,6 +96,8 @@ class ShadowRunner:
         self.cfg = cfg
         self.agent_name = agent_name
         self._open_ver = {}                          # trade id -> gate version it was opened under
+        self._call_meta = None                       # meta of the model call being processed (prompt version, latency): read by _apply
+        self._arm_last = None                        # (prompt_version, risk_version) last written to logs/arms.jsonl
         base = run_id or time.strftime("%Y%m%d_%H%M%S")
         self.section_id = base                       # the run: written into every row of every file
         self.agent = agent_name or "single"
@@ -115,6 +143,43 @@ class ShadowRunner:
         self.state.cfg = self.trig.cfg = self.cfg
         for b in (self.agent_book, *self.variant_books.values()):
             b.stale_bps = 0 if self.cfg.dev_mode else self.cfg.max_stale_bps
+        self._track_arm()
+
+    def _track_arm(self):
+        """run start and every change of this model's prompt or risk version: one row in logs/arms.jsonl + the mixed-arm warning.
+        Logging only: any error is printed and swallowed."""
+        try:
+            cur = (self.prompt_version, self.gates.active_id)
+            if cur == self._arm_last:
+                return
+            first, old = self._arm_last is None, self._arm_last
+            self._arm_last = cur
+            note = []
+            if first:
+                note.append("run start")
+            if first or old[0] != cur[0]:
+                note.append(self.gates.prompt_note)
+            if first or old[1] != cur[1]:
+                note.append(self.gates.active_note())
+            arms.log_arm(self.cfg.log_dir, {
+                "ts": arms.now_iso(), "symbol": self.cfg.symbol, "agent": self.agent, "model_id": self.cfg.model_id,
+                "arm_id": arms.arm_id(*cur), "prompt_version": cur[0], "risk_version": cur[1],
+                "risk_values": arms.risk_values(self.cfg), "note": " | ".join(x for x in note if x),
+                "dev_mode": bool(self.cfg.dev_mode), "section_id": self.section_id})
+            self._warn_mixed(arms.arm_id(*cur))
+        except Exception as e:
+            print(f"[{self.agent}] arm logging failed: {type(e).__name__}: {e}", flush=True)
+
+    def _warn_mixed(self, current_arm):
+        """print a warning when this model's last 150 trades ran under another arm than the one active now (or under several)"""
+        try:
+            rows = store.read_rows(self.journal.trades_path)
+            msg = arms.mixed_arm_warning(self.agent, self.cfg.symbol, rows, current_arm,
+                                         arms.section_versions(store.read_rows(self.journal.decisions_path)))
+            if msg:
+                print(msg, flush=True)
+        except Exception as e:
+            print(f"[{self.agent}] mixed-arm check failed: {type(e).__name__}: {e}", flush=True)
 
     def reload_gates(self):
         """re-read the gate file (written by the dashboard) and use the active version"""
@@ -245,15 +310,24 @@ class ShadowRunner:
             pos["reviews"] = []
             src = stop_source(d2, px, self.cfg, ctx)          # model | vol_floor | clamp
             pos["stop_src"] = src
+            try:                                              # open-time snapshot for the trade row (later gate edits must not change it)
+                m = self._call_meta or {}
+                self._stamp_arm(pos)
+                pos.update(model_id=self.cfg.model_id, dev_mode=bool(self.cfg.dev_mode), entry_trigger=names[0] if names else None,
+                           confidence_at_entry=d2.confidence, call_latency_s=m.get("latency_s"), risk_values=arms.risk_values(self.cfg))
+            except Exception as e:
+                print(f"[{self.agent}] trade metadata failed: {type(e).__name__}: {e}", flush=True)
             self.agent_book.open.append(pos)
             self.state.record_entry(ts)                  # counts toward max_trades_per_day
             self._open_ver[pos["id"]] = self.gates.active_id
             for k, vb in self.variant_books.items():     # shadow-only mirrors: the same trade with a fixed stop
-                vb.open.append(sc.new_position(f"{pos['id']}_{k}", d2.action, px, self.variant_stops.get(k, sb),
-                                               self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
-                                               target_px=d2.target_price, expected_min=d2.horizon_min,
-                                               trail=self.variant_trails.get(k),
-                                               stop_src="code" if k in self.variant_stops else src, lots=pos["lots"]))
+                vp = sc.new_position(f"{pos['id']}_{k}", d2.action, px, self.variant_stops.get(k, sb),
+                                     self.cfg.max_hold_min, d2.thesis, names[0], ts, self.cfg,
+                                     target_px=d2.target_price, expected_min=d2.horizon_min,
+                                     trail=self.variant_trails.get(k),
+                                     stop_src="code" if k in self.variant_stops else src, lots=pos["lots"])
+                self._stamp_arm(vp)
+                vb.open.append(vp)
             if self.executor:
                 self.executor.open(pos["id"], d2.action, sb, pos["lots"])
             return
@@ -290,6 +364,29 @@ class ShadowRunner:
                     p["stop_bps"] = abs(ns / p["entry_px"] - 1) * 1e4
                     if self.executor:                      # the real order must carry the tighter stop too
                         self.executor.modify_stop(p["id"], ns)
+
+    def _finish_trade_row(self, t):
+        """the analysis columns of a closed trade row (arm, open-time snapshot, age). Missing pieces become None; never raises."""
+        try:
+            t.setdefault("prompt_version", self.prompt_version)
+            t.setdefault("model_id", self.cfg.model_id)
+            t.setdefault("dev_mode", bool(self.cfg.dev_mode))
+            t["arm_id"] = arms.arm_id(t["prompt_version"], t["risk_version"])
+            t.setdefault("entry_trigger", t.get("setup"))
+            t["age_min"] = round((pd.Timestamp(t["exit_ts"]) - pd.Timestamp(t["entry_ts"])).total_seconds() / 60, 2)
+            for k in ("confidence_at_entry", "call_latency_s", "spread_bps_entry", "spread_bps_exit", "risk_values",
+                      "mfe_bps", "mae_bps", "stop_src", "lots"):
+                t.setdefault(k, None)
+        except Exception as e:
+            print(f"[{self.agent}] trade row columns failed: {type(e).__name__}: {e}", flush=True)
+
+    def _stamp_arm(self, pos):
+        """prompt version and arm of the call that opened this (agent / variant / baseline) position"""
+        try:
+            pv = (self._call_meta or {}).get("prompt_version") or self.prompt_version
+            pos["prompt_version"], pos["arm_id"] = pv, arms.arm_id(pv, self.gates.active_id)
+        except Exception:
+            pass
 
     def _store_wake(self, plan, ts, px, delay_s=None):
         """the model's own wake-up conditions replace the old ones (only if its answer was valid)"""
@@ -367,10 +464,25 @@ class ShadowRunner:
             return None
         return round(abs(d.invalidation_price / px - 1) * 1e4, 1)
 
+    def _arm_fields(self, plan, prim, meta):
+        """arm columns of a decision row (arm_id, dev_mode, risk_values, error_class). Never raises."""
+        try:
+            f = {"arm_id": arms.arm_id(meta.get("prompt_version") or self.prompt_version, self.gates.active_id),
+                 "dev_mode": bool(self.cfg.dev_mode), "risk_values": arms.risk_values(self.cfg),
+                 "error_class": arms.error_class(meta.get("llm_error"), plan.error)}
+            return f
+        except Exception as e:
+            print(f"[{self.agent}] decision arm fields failed: {type(e).__name__}: {e}", flush=True)
+            return {}
+
     def _log_call(self, ts, names, plan, meta, results, ctx, attempt, retry_note=None):
         prim = plan.primary()
         pr = next(((d2, ok, why) for d2, ok, why in results if d2.action == prim.action), (prim, True, None))
         act = "wait" if prim.action == "hold" else prim.action
+        af = self._arm_fields(plan, prim, meta)
+        if prim.action in ("long", "short"):         # proposed entry (rejected or not): the numbers the gate judged
+            af.update(proposed_side=prim.action, stop_bps_requested=self._stop_bps(prim, ctx["price"]),
+                      gain_bps=self._gain_bps(prim, ctx["price"]), confidence=prim.confidence)
         self.journal.log_decision({"ts": ts, "called_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
                                    "triggers": names, "attempt": attempt, "action": act, "valid_json": plan.valid_json,
                                    "confidence": prim.confidence, "thesis": prim.thesis, "target_price": prim.target_price,
@@ -385,9 +497,11 @@ class ShadowRunner:
                                    "health_fails": self.health.fails, "retry_note": retry_note, "key_slot": meta.get("key_slot"),
                                    "summary_stretch_bps": ctx["stretch_bps_ema100"], "spread_bps": ctx["spread_bps"],
                                    "risk_version": self.gates.active_id, "call_price": ctx["price"], "gain_bps": self._gain_bps(prim, ctx["price"]),
-                                   "stop_bps_requested": self._stop_bps(prim, ctx["price"])})
+                                   "stop_bps_requested": self._stop_bps(prim, ctx["price"]), **af})
         self.decisions.append({"action": act, "valid_json": plan.valid_json, "latency_s": meta["latency_s"],
-                               "gate_reason": pr[2] if act in ("long", "short") else None})
+                               "gate_reason": pr[2] if act in ("long", "short") else None, "section_id": self.section_id,
+                               "arm_id": af.get("arm_id"), "error_class": af.get("error_class"),
+                               "prompt_version": meta.get("prompt_version"), "risk_version": self.gates.active_id})
 
     def _run_call(self, df, i, ctx, names):
         ts = df.index[i]
@@ -411,6 +525,7 @@ class ShadowRunner:
             prev_err = plan.error
             self._log_call(ts, names, plan, meta, [], ctx, attempt, note)
         self.meta.update({k: meta[k] for k in ("model_id", "prompt_version")})
+        self._call_meta = meta
         results = []
         for d in plan.decisions:
             if self.mode != "running" and d.action in ("long", "short"):
@@ -447,8 +562,10 @@ class ShadowRunner:
             if len(b.open) >= self.cfg.max_open_positions or any(p["side"] != side for p in b.open):
                 continue
             self.pid += 1
-            b.open.append(sc.new_position(f"B{self.pid}", side, ctx["price"], bl.BASELINE_STOP_BPS,
-                                          bl.BASELINE_HORIZON_MIN, k, entry_names[0], ts, self.cfg))
+            bp = sc.new_position(f"B{self.pid}", side, ctx["price"], bl.BASELINE_STOP_BPS,
+                                 bl.BASELINE_HORIZON_MIN, k, entry_names[0], ts, self.cfg)
+            self._stamp_arm(bp)
+            b.open.append(bp)
 
     def step(self, df, i):
         """Process closed bar i: settle positions on it, then maybe wake the agent."""
@@ -456,6 +573,7 @@ class ShadowRunner:
         # 1) settle positions using this bar (fills pending entries at its open)
         for t in self.agent_book.advance(ts, bar):
             t["risk_version"] = self._open_ver.pop(t["id"], self.gates.active_id)
+            self._finish_trade_row(t)
             self.state.record_trade(t["net_bps"], ts, t["side"], t["exit_reason"])
             self.journal.log_trade(t)
             if self.executor:
@@ -474,12 +592,11 @@ class ShadowRunner:
         self.agent_book.cancelled.clear()
         for vb in self.variant_books.values():
             vb.cancelled.clear()
-        for k, b in self.base_books.items():
-            for t in b.advance(ts, bar):
-                self.journal.log_baseline(k, t)
-        for k, b in self.variant_books.items():
-            for t in b.advance(ts, bar):
-                self.journal.log_baseline(k, t)
+        for books in (self.base_books, self.variant_books):
+            for k, b in books.items():
+                for t in b.advance(ts, bar):
+                    self.journal.log_baseline(k, t, prompt_version=t.get("prompt_version") or self.prompt_version,
+                                              arm_id=t.get("arm_id") or arms.arm_id(self.prompt_version, self.gates.active_id))
         if self._cmd:
             self.handle_command(df, i)
         # 2) user Start / Stop states
@@ -501,8 +618,11 @@ class ShadowRunner:
         if self._stop_pending and self.mode == "stopping":
             return self._stop_call(df, i)
         ctx = build_context(df, i, self.agent_book.open, self.cfg)
-        if self.cfg.skip_blocked_calls and self._skip_blocked(ctx, ts):
-            return
+        if self.cfg.skip_blocked_calls:
+            if self._skip_blocked(ctx, ts):
+                return
+        else:
+            self.trig.entry_blocked = False
         names = self.trig.check(df, i, ctx, self.agent_book.open)
         if self.closed_pending:
             names = self.trig.closed_call(ts, ctx, self.closed_pending, float(bar["close"]), names)
@@ -514,20 +634,26 @@ class ShadowRunner:
 
     def _skip_blocked(self, ctx, ts):
         """True = do not call the model on this bar: code could not approve ANY new trade right now (cooldown, today's loss
-        allowance used up) and nothing is open, so a call could only ask for an entry that is rejected. With an open trade the
-        model is called as before (it manages the trade). Trades and results are identical; only wasted calls disappear."""
-        if self.agent_book.open:
-            self.blocked = None
-            return False
+        allowance used up, no budget left for even the smallest stop) and nothing is open, so a call could only ask for an entry
+        that is rejected. Trades and results are identical; only wasted calls disappear.
+        With an open trade the model is still called to MANAGE it (review calls: adverse / overdue / scheduled / trade wake
+        conditions), but every entry-type call is dropped while the block lasts (wake conditions, heartbeat, first call,
+        closed_<id> re-entry calls): TriggerEngine.entry_blocked. Before this, an open trade switched the skip off, and the model
+        kept asking for entries that came back as total_risk_over_limit because the open trade itself used the budget."""
         b = risk.entry_blocker(self.agent_book.open, self.state, ts, self.cfg, ctx)
         if b is None or b[0] not in self.SKIP_BLOCKS:
             self.blocked = None
+            self.trig.entry_blocked = False
             return False
         self.closed_pending.clear()          # a closed_<id> call could only ask for a re-entry that code would reject
+        has_open = bool(self.agent_book.open)
+        self.trig.entry_blocked = has_open
         if self.blocked != b[1]:
-            print(f"[{self.agent}/{self.cfg.symbol}] new entries blocked: {b[1]}; model calls paused until it clears", flush=True)
+            print(f"[{self.agent}/{self.cfg.symbol}] new entries blocked: {b[1]}; "
+                  + ("entry calls paused, reviews of open trades continue" if has_open else "model calls paused")
+                  + " until it clears", flush=True)
         self.blocked = b[1]
-        return True
+        return not has_open
 
     def finish(self):
         rep = build_report(self.run_id, self.agent_book.trades,
@@ -726,10 +852,24 @@ def main():
     runs_file = os.path.join(base.log_dir, "runs.jsonl")      # when this run started and how long it has been running
     t_start = time.time()
 
+    commit = arms.git_commit()                                # once: None when there is no git repo
+
+    def enabled_agents():
+        out = []
+        for m in markets.values():
+            for n, ag in ({"single": m["r"]} if a.single else m["r"].agents).items():
+                if ag.enabled and n not in out:
+                    out.append(n)
+        return out
+
     def save_run():
-        store.upsert(runs_file, rid, {"started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t_start)),
-                                      "ended": time.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": int(time.time() - t_start),
-                                      "symbols": list(markets)})
+        try:                                                   # a logging failure never stops the live loop
+            store.upsert(runs_file, rid, {"started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t_start)),
+                                          "ended": time.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": int(time.time() - t_start),
+                                          "symbols": list(markets), "dev_mode": bool(base.dev_mode), "git_commit": commit,
+                                          "agents": enabled_agents()})
+        except Exception as e:
+            print(f"[run] could not write runs.jsonl: {type(e).__name__}: {e}", flush=True)
     save_run()
     hub = None
     if a.dashboard:
