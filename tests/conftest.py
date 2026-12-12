@@ -3,6 +3,11 @@
 import os
 import sys
 
+# The tests assume the normal risk gates. DEVELOPER_MODE=1 in the developer's .env switches off the stop, cooldown, session,
+# re-entry and blocked-call checks, so it is forced OFF here, before config.py is imported (load_dotenv() never overrides
+# a variable that is already set).
+os.environ["DEVELOPER_MODE"] = "0"
+
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

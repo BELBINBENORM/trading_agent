@@ -48,7 +48,8 @@ def test_hub_version_set_excludes_other_versions(tmp_path):
     cur = [dict(_trade("cur", 9, 5.0), entry_ts=pd.Timestamp(_trade("cur", 9, 5)["entry_ts"]),
                 exit_ts=pd.Timestamp(_trade("cur", 9, 5)["exit_ts"]), exit_reason="t", setup="s", thesis="t")]
     runner = NS(agent_book=book(cur), base_books={}, variant_books={}, decisions=[], section_id="cur", cfg=cfg,
-                trig=NS(status={}), health=None, mode="running", cool_until=None)
+                trig=NS(status={}), health=None, mode="running", cool_until=None,
+                enabled=True, gates=NS(active_id="v1"))
     d.agents = {"a": runner}
     h = Hub()
     h.prompt_version = "p9.9"
